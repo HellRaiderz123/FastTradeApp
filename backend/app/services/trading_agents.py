@@ -1136,18 +1136,21 @@ def _run_sentiment_agent(symbol: str, vix: Optional[float], twitter: Optional[di
     }
     system = (
         "You are a market sentiment analyst for Indian equity markets. "
-        "Evaluate overall market mood from VIX and social sentiment data. "
+        "Evaluate overall market mood from VIX and social sentiment data only. "
+        "VIX < 15 = low fear (bullish), 15-20 = moderate, 20-25 = elevated, > 25 = high fear (bearish). "
+        "Only reference data fields actually present in the input — do not invent breadth or PCR values. "
         "Always respond with a single valid JSON object and nothing else."
     )
     user = (
         f"Symbol: {symbol}\n"
-        f"Sentiment Data:\n{json.dumps(sentiment_data, indent=2)}\n\n"
+        f"Available Sentiment Data:\n{json.dumps(sentiment_data, indent=2)}\n\n"
         "Respond with exactly this JSON structure:\n"
         '{"market_mood": "FEARFUL|CAUTIOUS|NEUTRAL|OPTIMISTIC|GREEDY", '
         '"vix_signal": "BULLISH|NEUTRAL|BEARISH", '
         '"social_signal": "BULLISH|NEUTRAL|BEARISH|UNAVAILABLE", '
         '"overall_sentiment": "BULLISH|BEARISH|NEUTRAL", '
-        '"summary": "2-3 sentence sentiment outlook"}'
+        '"data_quality": "FULL|PARTIAL|VIX_ONLY", '
+        '"summary": "2-3 sentence sentiment outlook based only on available data"}'
     )
     return _llm_agent("SentimentAnalyst", system, user, max_tokens=750)
 
@@ -1371,7 +1374,9 @@ def _run_fundamentals_analyst(
         "Key fields: pe_ratio, roce_pct, roe_pct, net_profit_margin_pct, operating_margin_pct, "
         "sales_growth_pct, profit_growth_pct, debt_to_equity, dividend_yield_pct. "
         "Compare multiples to peers when peer_comparison is provided. "
-        "Flag if PE > 40 with ROCE < 15% as stretched valuation. "
+        "Use sector-aware PE benchmarks: IT/FMCG fair PE ~25-35, Banks ~10-15, "
+        "PSU/Infra ~8-12, Pharma ~20-30, Consumer Discretionary ~30-40. "
+        "Flag stretched valuation only when PE is significantly above sector norm AND ROCE < 15%. "
         "Always respond with a single valid JSON object and nothing else."
     )
     user = (
@@ -1402,6 +1407,10 @@ def _run_trader_decision(
     fundamentals: dict | None = None,
     history: list[dict] | None = None,
 ) -> dict:
+    # Carry price targets from researchers into the trader context
+    bull_target = bull.get("price_target_upside_pct") if bull else None
+    bear_target = bear.get("price_target_downside_pct") if bear else None
+
     all_reports = {
         "technical_indicators": indicators,
         "technical_analyst_report": tech,
@@ -1409,6 +1418,10 @@ def _run_trader_decision(
         "sentiment_analyst_report": sentiment,
         "bull_researcher_report": bull,
         "bear_researcher_report": bear,
+        "researcher_price_targets": {
+            "bull_upside_pct": bull_target,
+            "bear_downside_pct": bear_target,
+        },
     }
     if fundamentals:
         all_reports["fundamentals_analyst_report"] = fundamentals

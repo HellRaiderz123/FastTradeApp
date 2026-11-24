@@ -1351,6 +1351,7 @@ async def alexa_skill(request: Request, db: Session = Depends(get_db)) -> dict[s
                     max_tokens=100,
                     temperature=0.2,
                     timeout=_ALEXA_LLM_TIMEOUT,
+                    caller="alexa",
                 ),
                 timeout=_ALEXA_TOTAL_TIMEOUT,
             )

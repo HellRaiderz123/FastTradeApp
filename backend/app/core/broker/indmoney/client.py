@@ -182,6 +182,21 @@ class INDMoneyClient:
             return {"raw": response.text}
         return body
 
+    def get_holdings(self) -> Dict[str, Any]:
+        """Fetch equity holdings (Demat) from INDstocks /portfolio/holdings."""
+        if not self.access_token:
+            raise RuntimeError("INDMoney access token missing. Set INDMONEY_ACCESS_TOKEN in .env")
+        url = f"{self.base_url}/portfolio/holdings"
+        response = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"INDMoney holdings fetch failed ({response.status_code}): {response.text[:500]}"
+            )
+        try:
+            return response.json()
+        except Exception:
+            return {"raw": response.text}
+
     def get_order_book(self) -> Dict[str, Any]:
         """Fetch current day order book from INDstocks."""
         if not self.access_token:

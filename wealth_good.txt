@@ -1,0 +1,503 @@
+"""
+Wealth Dashboard API — unified net worth across all asset classes.
+"""
+import logging
+from datetime import date, datetime, timedelta
+from typing import Any, Optional
+import httpx
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.db.session import SessionLocal
+from app.db.models_wealth import MFFolio, WealthAsset, WealthSnapshot, WealthTransaction
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/wealth", tags=["Wealth"])
+
+AMFI_NAV_URL = "https://www.amfiindia.com/spages/NAVAll.txt"
+FOREX_URL = "https://api.exchangerate-api.com/v4/latest/USD"
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+# ── Pydantic schemas ──────────────────────────────────────────────────────────
+
+class AssetCreate(BaseModel):
+    asset_type: str
+    name: str
+    institution: Optional[str] = None
+    invested_amount: float = 0.0
+    current_value: float = 0.0
+    currency: str = "INR"
+    interest_rate: Optional[float] = None
+    maturity_date: Optional[date] = None
+    units: Optional[float] = None
+    notes: Optional[str] = None
+
+
+class AssetUpdate(BaseModel):
+    name: Optional[str] = None
+    institution: Optional[str] = None
+    invested_amount: Optional[float] = None
+    current_value: Optional[float] = None
+    interest_rate: Optional[float] = None
+    maturity_date: Optional[date] = None
+    units: Optional[float] = None
+    notes: Optional[str] = None
+
+
+class WealthTxnCreate(BaseModel):
+    asset_id: Optional[int] = None
+    asset_type: str
+    asset_name: str
+    txn_date: date
+    txn_type: str
+    amount: float
+    units: Optional[float] = None
+    nav_or_price: Optional[float] = None
+    notes: Optional[str] = None
+
+
+class MFSyncRequest(BaseModel):
+    pan: str
+    mobile: str
+    otp: Optional[str] = None  # None = request OTP, set = verify OTP
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _fetch_amfi_nav() -> dict[str, float]:
+    """Fetch latest NAV for all schemes from AMFI free feed."""
+    try:
+        resp = httpx.get(AMFI_NAV_URL, timeout=15)
+        nav_map: dict[str, float] = {}
+        for line in resp.text.splitlines():
+            parts = line.split(";")
+            if len(parts) >= 5:
+                code = parts[0].strip()
+                try:
+                    nav = float(parts[4].strip())
+                    if code:
+                        nav_map[code] = nav
+                except ValueError:
+                    pass
+        return nav_map
+    except Exception as e:
+        logger.warning("AMFI NAV fetch failed: %s", e)
+        return {}
+
+
+def _fetch_usd_inr() -> float:
+    """Fetch live USD/INR rate."""
+    try:
+        resp = httpx.get(FOREX_URL, timeout=10)
+        rates = resp.json().get("rates", {})
+        return float(rates.get("INR", 84.0))
+    except Exception:
+        return 84.0
+
+
+def _auto_equity_value(db: Session) -> tuple[float, float]:
+    """Pull live equity value from INDMoney + Zerodha holdings."""
+    current = invested = 0.0
+    try:
+        from app.core.broker.indmoney.client import get_indmoney_client
+        client = get_indmoney_client()
+        payload = client.get_holdings()
+        holdings = payload if isinstance(payload, list) else (
+            payload.get("holdings") or payload.get("data") or []
+        )
+        for h in holdings:
+            qty = float(h.get("quantity") or h.get("qty") or 0)
+            ltp = float(h.get("last_price") or h.get("ltp") or 0)
+            avg = float(h.get("average_price") or h.get("avg_price") or 0)
+            current += qty * ltp
+            invested += qty * avg
+    except Exception as e:
+        logger.debug("INDMoney holdings fetch skipped: %s", e)
+    return current, invested
+
+
+def _build_summary(db: Session) -> dict[str, Any]:
+    """Build the full net worth summary."""
+    assets = db.query(WealthAsset).filter_by(is_active=True).all()
+    folios = db.query(MFFolio).all()
+
+    # Auto-refresh equity from broker
+    eq_current, eq_invested = _auto_equity_value(db)
+
+    breakdown: dict[str, dict] = {
+        "EQUITY":      {"current": eq_current, "invested": eq_invested, "label": "Indian Equity"},
+        "MF":          {"current": 0.0, "invested": 0.0, "label": "Mutual Funds"},
+        "PPF":         {"current": 0.0, "invested": 0.0, "label": "PPF"},
+        "EPF":         {"current": 0.0, "invested": 0.0, "label": "EPF"},
+        "FD":          {"current": 0.0, "invested": 0.0, "label": "Fixed Deposits"},
+        "NPS":         {"current": 0.0, "invested": 0.0, "label": "NPS"},
+        "US_STOCKS":   {"current": 0.0, "invested": 0.0, "label": "US Stocks"},
+        "GOLD":        {"current": 0.0, "invested": 0.0, "label": "Gold"},
+        "REAL_ESTATE": {"current": 0.0, "invested": 0.0, "label": "Real Estate"},
+        "CRYPTO":      {"current": 0.0, "invested": 0.0, "label": "Crypto"},
+        "OTHER":       {"current": 0.0, "invested": 0.0, "label": "Other"},
+    }
+
+    # MF from folios
+    for f in folios:
+        breakdown["MF"]["current"] += f.current_value
+        breakdown["MF"]["invested"] += f.invested_amount
+
+    # Manual assets
+    for a in assets:
+        key = a.asset_type if a.asset_type in breakdown else "OTHER"
+        # PPF/FD: auto-project interest if rate set
+        current_val = a.current_value
+        if a.interest_rate and a.invested_amount and a.asset_type in ("PPF", "FD", "EPF"):
+            years = (date.today() - a.created_at.date()).days / 365.0
+            current_val = max(current_val, a.invested_amount * ((1 + a.interest_rate / 100) ** years))
+        breakdown[key]["current"] += current_val
+        breakdown[key]["invested"] += a.invested_amount
+
+    # Trading P&L from DB
+    trading_pnl = 0.0
+    try:
+        from app.db.queries import get_total_pnl
+        trading_pnl = get_total_pnl(db) or 0.0
+    except Exception:
+        pass
+
+    total_current = sum(v["current"] for v in breakdown.values())
+    total_invested = sum(v["invested"] for v in breakdown.values())
+    total_gain = total_current - total_invested
+    total_gain_pct = (total_gain / total_invested * 100) if total_invested > 0 else 0.0
+
+    # Remove zero buckets for cleaner response
+    active_breakdown = {
+        k: v for k, v in breakdown.items()
+        if v["current"] > 0 or v["invested"] > 0
+    }
+
+    return {
+        "total_current_value": round(total_current, 2),
+        "total_invested": round(total_invested, 2),
+        "total_gain": round(total_gain, 2),
+        "total_gain_pct": round(total_gain_pct, 2),
+        "trading_pnl": round(trading_pnl, 2),
+        "breakdown": active_breakdown,
+        "as_of": date.today().isoformat(),
+    }
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@router.get("/summary")
+def get_wealth_summary(db: Session = Depends(get_db)):
+    """Main net worth summary — total + breakdown by asset class."""
+    return _build_summary(db)
+
+
+@router.get("/assets")
+def list_assets(db: Session = Depends(get_db)):
+    assets = db.query(WealthAsset).filter_by(is_active=True).order_by(WealthAsset.asset_type).all()
+    return [
+        {
+            "id": a.id,
+            "asset_type": a.asset_type,
+            "name": a.name,
+            "institution": a.institution,
+            "invested_amount": a.invested_amount,
+            "current_value": a.current_value,
+            "gain": round(a.current_value - a.invested_amount, 2),
+            "gain_pct": round((a.current_value - a.invested_amount) / a.invested_amount * 100, 2) if a.invested_amount else 0,
+            "currency": a.currency,
+            "interest_rate": a.interest_rate,
+            "maturity_date": a.maturity_date.isoformat() if a.maturity_date else None,
+            "units": a.units,
+            "notes": a.notes,
+            "is_auto": a.is_auto,
+            "last_updated": a.last_updated.isoformat() if a.last_updated else None,
+        }
+        for a in assets
+    ]
+
+
+@router.post("/assets")
+def create_asset(payload: AssetCreate, db: Session = Depends(get_db)):
+    asset = WealthAsset(**payload.model_dump())
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+    return {"id": asset.id, "status": "created"}
+
+
+@router.put("/assets/{asset_id}")
+def update_asset(asset_id: int, payload: AssetUpdate, db: Session = Depends(get_db)):
+    asset = db.query(WealthAsset).filter_by(id=asset_id).first()
+    if not asset:
+        raise HTTPException(404, "Asset not found")
+    for k, v in payload.model_dump(exclude_none=True).items():
+        setattr(asset, k, v)
+    asset.last_updated = datetime.utcnow()
+    db.commit()
+    return {"status": "updated"}
+
+
+@router.delete("/assets/{asset_id}")
+def delete_asset(asset_id: int, db: Session = Depends(get_db)):
+    asset = db.query(WealthAsset).filter_by(id=asset_id).first()
+    if not asset:
+        raise HTTPException(404, "Asset not found")
+    asset.is_active = False
+    db.commit()
+    return {"status": "deleted"}
+
+
+@router.get("/mf/folios")
+def list_mf_folios(db: Session = Depends(get_db)):
+    folios = db.query(MFFolio).order_by(MFFolio.current_value.desc()).all()
+    return [
+        {
+            "id": f.id,
+            "folio_number": f.folio_number,
+            "scheme_name": f.scheme_name,
+            "amc": f.amc,
+            "category": f.category,
+            "units": f.units,
+            "avg_nav": f.avg_nav,
+            "current_nav": f.current_nav,
+            "invested_amount": f.invested_amount,
+            "current_value": f.current_value,
+            "gain": round(f.current_value - f.invested_amount, 2),
+            "gain_pct": round((f.current_value - f.invested_amount) / f.invested_amount * 100, 2) if f.invested_amount else 0,
+            "xirr": f.xirr,
+            "nav_date": f.nav_date.isoformat() if f.nav_date else None,
+            "last_updated": f.last_updated.isoformat() if f.last_updated else None,
+        }
+        for f in folios
+    ]
+
+
+@router.post("/mf/refresh-nav")
+def refresh_mf_nav(db: Session = Depends(get_db)):
+    """Refresh NAV for all folios from AMFI free feed."""
+    nav_map = _fetch_amfi_nav()
+    if not nav_map:
+        raise HTTPException(502, "AMFI NAV feed unavailable")
+
+    folios = db.query(MFFolio).all()
+    updated = 0
+    for f in folios:
+        if f.amfi_code and f.amfi_code in nav_map:
+            f.current_nav = nav_map[f.amfi_code]
+            f.current_value = round(f.units * f.current_nav, 2)
+            f.nav_date = date.today()
+            f.last_updated = datetime.utcnow()
+            updated += 1
+    db.commit()
+    return {"updated": updated, "total_folios": len(folios)}
+
+
+@router.post("/mf/folio")
+def add_mf_folio_manual(
+    folio_number: str,
+    scheme_name: str,
+    amfi_code: str,
+    amc: str,
+    units: float,
+    avg_nav: float,
+    invested_amount: float,
+    category: str = "Equity",
+    db: Session = Depends(get_db),
+):
+    """Manually add a MF folio (for CAS import or manual entry)."""
+    nav_map = _fetch_amfi_nav()
+    current_nav = nav_map.get(amfi_code, avg_nav)
+    current_value = round(units * current_nav, 2)
+
+    existing = db.query(MFFolio).filter_by(folio_number=folio_number, amfi_code=amfi_code).first()
+    if existing:
+        existing.units = units
+        existing.avg_nav = avg_nav
+        existing.current_nav = current_nav
+        existing.current_value = current_value
+        existing.invested_amount = invested_amount
+        existing.last_updated = datetime.utcnow()
+        db.commit()
+        return {"status": "updated", "current_value": current_value}
+
+    folio = MFFolio(
+        folio_number=folio_number,
+        scheme_name=scheme_name,
+        amfi_code=amfi_code,
+        amc=amc,
+        units=units,
+        avg_nav=avg_nav,
+        current_nav=current_nav,
+        invested_amount=invested_amount,
+        current_value=current_value,
+        category=category,
+        nav_date=date.today(),
+    )
+    db.add(folio)
+    db.commit()
+    return {"status": "created", "current_value": current_value}
+
+
+@router.get("/snapshot/history")
+def get_snapshot_history(days: int = 180, db: Session = Depends(get_db)):
+    """Net worth history for chart."""
+    since = date.today() - timedelta(days=days)
+    snaps = db.query(WealthSnapshot).filter(
+        WealthSnapshot.snapshot_date >= since
+    ).order_by(WealthSnapshot.snapshot_date).all()
+    return [
+        {
+            "date": s.snapshot_date.isoformat(),
+            "total_value": s.total_value,
+            "invested_amount": s.invested_amount,
+            "breakdown": s.breakdown,
+        }
+        for s in snaps
+    ]
+
+
+@router.post("/snapshot/take")
+def take_snapshot(db: Session = Depends(get_db)):
+    """Take a net worth snapshot (called by daily scheduler)."""
+    summary = _build_summary(db)
+    today = date.today()
+
+    snap = db.query(WealthSnapshot).filter_by(snapshot_date=today).first()
+    breakdown_simple = {
+        k: round(v["current"], 2)
+        for k, v in summary["breakdown"].items()
+    }
+    if snap:
+        snap.total_value = summary["total_current_value"]
+        snap.invested_amount = summary["total_invested"]
+        snap.breakdown = breakdown_simple
+    else:
+        snap = WealthSnapshot(
+            snapshot_date=today,
+            total_value=summary["total_current_value"],
+            invested_amount=summary["total_invested"],
+            breakdown=breakdown_simple,
+        )
+        db.add(snap)
+    db.commit()
+    return {"status": "ok", "total_value": summary["total_current_value"]}
+
+
+@router.get("/transactions")
+def list_wealth_transactions(limit: int = 50, db: Session = Depends(get_db)):
+    txns = db.query(WealthTransaction).order_by(
+        WealthTransaction.txn_date.desc()
+    ).limit(limit).all()
+    return [
+        {
+            "id": t.id,
+            "asset_type": t.asset_type,
+            "asset_name": t.asset_name,
+            "txn_date": t.txn_date.isoformat(),
+            "txn_type": t.txn_type,
+            "amount": t.amount,
+            "units": t.units,
+            "nav_or_price": t.nav_or_price,
+            "notes": t.notes,
+        }
+        for t in txns
+    ]
+
+
+@router.post("/transactions")
+def add_wealth_transaction(payload: WealthTxnCreate, db: Session = Depends(get_db)):
+    txn = WealthTransaction(**payload.model_dump())
+    db.add(txn)
+    # Also update asset current value if asset_id provided
+    if payload.asset_id and payload.txn_type in ("DEPOSIT", "BUY", "SIP"):
+        asset = db.query(WealthAsset).filter_by(id=payload.asset_id).first()
+        if asset:
+            asset.invested_amount += payload.amount
+            asset.current_value += payload.amount
+            asset.last_updated = datetime.utcnow()
+    db.commit()
+    return {"status": "created"}
+
+
+@router.get("/ai/insights")
+def get_ai_insights(db: Session = Depends(get_db)):
+    """AI analysis of the portfolio — allocation, goals, rebalancing, tax."""
+    from app.services.llm_service import call_llm
+    from app.db.models_finance import SavingsGoal
+
+    summary = _build_summary(db)
+    goals = db.query(SavingsGoal).filter(SavingsGoal.target_amount > 0).all()
+
+    goals_text = "\n".join(
+        f"- {g.name}: target ₹{g.target_amount:,.0f}, current ₹{g.current_amount:,.0f}, "
+        f"deadline {g.deadline}"
+        for g in goals
+    ) or "No goals set"
+
+    breakdown_text = "\n".join(
+        f"- {v['label']}: ₹{v['current']:,.0f} invested (current ₹{v['current']:,.0f})"
+        for v in summary["breakdown"].values()
+    )
+
+    prompt = f"""You are a personal wealth advisor for an Indian investor.
+
+Portfolio Summary:
+- Total Net Worth: ₹{summary['total_current_value']:,.0f}
+- Total Invested: ₹{summary['total_invested']:,.0f}
+- Total Gain: ₹{summary['total_gain']:,.0f} ({summary['total_gain_pct']:.1f}%)
+- Trading P&L: ₹{summary['trading_pnl']:,.0f}
+
+Asset Breakdown:
+{breakdown_text}
+
+Financial Goals:
+{goals_text}
+
+Provide exactly 4-6 concise, actionable insights as a JSON array:
+{{
+  "insights": [
+    {{
+      "type": "allocation|goal|tax|rebalance|risk|opportunity",
+      "title": "short title",
+      "message": "one clear sentence",
+      "priority": "high|medium|low"
+    }}
+  ],
+  "health_score": 0-100,
+  "health_label": "Excellent|Good|Fair|Needs Attention"
+}}"""
+
+    result = call_llm(
+        prompt=prompt,
+        system_prompt="You are a certified financial planner for Indian markets. Always respond with valid JSON only.",
+        max_tokens=800,
+        temperature=0.2,
+        caller="wealth_ai_insights",
+    )
+
+    if not result:
+        return {
+            "insights": [
+                {"type": "info", "title": "AI Unavailable", "message": "AI insights temporarily unavailable.", "priority": "low"}
+            ],
+            "health_score": None,
+            "health_label": None,
+        }
+
+    from app.services.llm_service import extract_json
+    parsed = extract_json(result)
+    return parsed or {"insights": [], "health_score": None, "health_label": None}
+
+
+

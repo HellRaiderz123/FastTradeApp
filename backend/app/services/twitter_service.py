@@ -161,7 +161,7 @@ class TwitterSentimentService:
                 f'Reply with ONLY this JSON (no extra text):\n'
                 f'{{"sentiment": "bullish"|"bearish"|"neutral", "score": <float -1.0 to 1.0>, "confidence": <float 0.0 to 1.0>}}'
             )
-            response = call_llm(prompt, max_tokens=60, temperature=0.0)
+            response = call_llm(prompt, max_tokens=60, temperature=0.0, caller="twitter_sentiment")
             data = extract_json(response or "")
             if not data:
                 return None

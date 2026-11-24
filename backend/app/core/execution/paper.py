@@ -38,7 +38,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
         broker = get_active_broker()
 
         # --- INDMoney: call basket margin API ---
-        if broker == "indmoney":
+        if broker == "INDMONEY":
             try:
                 from app.core.broker.indmoney.client import get_indmoney_client
                 client = get_indmoney_client()
@@ -73,7 +73,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
                 pass
 
         # --- Zerodha: call basket margin API ---
-        if broker == "zerodha":
+        if broker == "ZERODHA":
             try:
                 from app.core.broker.zerodha.client import get_kite_client
                 from app.core.execution.zerodha import ZerodhaExecutionAdapter

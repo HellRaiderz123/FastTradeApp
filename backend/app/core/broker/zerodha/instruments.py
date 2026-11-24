@@ -22,16 +22,29 @@ INDEX_TOKENS = {
 
 
 
-@lru_cache(maxsize=4)
+import time as _time
+
+_instruments_cache: dict = {}  # exchange -> (df, loaded_at)
+_INSTRUMENTS_TTL = 3600  # 1 hour
+
+
 def _load_live_instruments(exchange: str = "NFO") -> pd.DataFrame:
-    """Load instruments from Zerodha API (live)."""
+    """Load instruments from Zerodha API with 1-hour TTL cache."""
+    cached = _instruments_cache.get(exchange)
+    if cached and (_time.time() - cached[1]) < _INSTRUMENTS_TTL:
+        return cached[0]
     try:
         kite = get_kite_client()
         instruments = kite.instruments(exchange)
         logger.info(f"✅ Loaded {len(instruments)} {exchange} instruments from Zerodha")
-        return pd.DataFrame(instruments)
+        df = pd.DataFrame(instruments)
+        _instruments_cache[exchange] = (df, _time.time())
+        return df
     except Exception as e:
         logger.warning(f"⚠️  Could not load instruments ({e}), using empty fallback")
+        if cached:
+            logger.info("Returning stale instruments cache as fallback")
+            return cached[0]
         return pd.DataFrame(columns=[
             "instrument_token", "name", "strike", "instrument_type",
             "expiry", "segment", "tradingsymbol", "lot_size"

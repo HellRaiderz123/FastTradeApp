@@ -127,73 +127,145 @@ class IndianMarketDataService:
     ) -> Optional[OptionChainData]:
         """
         Fetch NSE option chain for index or equity.
-        
-        Args:
-            underlying: NIFTY, BANKNIFTY, FINNIFTY, or stock symbol
-            expiry: Specific expiry (DD-Mon-YYYY format) or None for nearest
-        
-        Returns:
-            OptionChainData with all strikes
+        Uses the proven sync _fetch_option_chain_sync via thread executor.
         """
+        import asyncio
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._fetch_option_chain_sync, underlying, expiry)
+
+    def _fetch_option_chain_sync(self, underlying: str, expiry: Optional[str] = None) -> Optional[OptionChainData]:
+        """Sync NSE option chain fetch using the proven nse_data._nse_get pattern (with allorigins fallback)."""
         try:
-            if underlying.upper() in ("NIFTY", "BANKNIFTY", "FINNIFTY", "NIFTY BANK"):
-                url = f"{NSE_BASE_URL}/api/option-chain-indices?symbol={underlying.upper()}"
+            import requests as _req
+            import urllib.parse
+            import json as _json
+
+            sym = underlying.upper()
+            if sym in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
+                api_path = f"/api/option-chain-indices?symbol={sym}"
+                referer_path = "/option-chain"
             else:
-                url = f"{NSE_BASE_URL}/api/option-chain-equities?symbol={underlying.upper()}"
-            response = await self._get(url)
-            response.raise_for_status()
-            data = response.json()
-            
-            records = data.get("records", {})
-            filtered = data.get("filtered", {})
-            
-            # Get spot and expiry
-            spot = float(records.get("underlyingValue", 0))
-            expiries = records.get("expiryDates", [])
-            selected_expiry = expiry or (expiries[0] if expiries else "")
-            
-            # Parse strikes
+                api_path = f"/api/option-chain-equities?symbol={sym}"
+                referer_path = "/option-chain"
+
+            url = f"{NSE_BASE_URL}{api_path}"
+            _MAC_UA = (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            )
+            headers = {
+                "User-Agent": _MAC_UA,
+                "Accept": "application/json, */*",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Referer": f"{NSE_BASE_URL}{referer_path}",
+            }
+
+            data = None
+
+            # Attempt 1: direct with session cookies
+            try:
+                from app.core.market.nse_client import nse_get
+                r = nse_get(url, referer=f"{NSE_BASE_URL}{referer_path}", timeout=12)
+                if r.status_code == 200:
+                    data = r.json()
+                else:
+                    logger.warning("NSE option chain direct: status %s", r.status_code)
+            except Exception as e:
+                logger.warning("NSE option chain direct failed: %s", e)
+
+            # Attempt 2: allorigins proxy (same fallback as nse_data._nse_get)
+            if not data:
+                try:
+                    proxy_url = f"https://api.allorigins.win/get?url={urllib.parse.quote(url, safe='')}"
+                    r2 = _req.get(proxy_url, timeout=15)
+                    if r2.status_code == 200:
+                        contents = r2.json().get("contents") or "null"
+                        data = _json.loads(contents)
+                        if data:
+                            logger.info("NSE option chain via allorigins proxy for %s", sym)
+                except Exception as e:
+                    logger.warning("NSE option chain allorigins fallback failed: %s", e)
+
+            if not data:
+                logger.warning("NSE option chain: all attempts failed for %s", sym)
+                return None
+
+            records = data.get("records") or {}
+            all_rows = records.get("data") or []
+            expiries_list = records.get("expiryDates") or []
+            spot = float(records.get("underlyingValue") or 0)
+
+            if not all_rows:
+                logger.warning("NSE option chain: no rows in records.data for %s", sym)
+                return None
+
+            # Pick expiry
+            if expiry:
+                selected_expiry = expiry
+                if expiry not in expiries_list:
+                    try:
+                        d = datetime.strptime(expiry, "%Y-%m-%d")
+                        selected_expiry = d.strftime("%d-%b-%Y").upper()
+                    except Exception:
+                        pass
+            else:
+                selected_expiry = expiries_list[0] if expiries_list else ""
+
+            # Filter rows to selected expiry
+            rows = [
+                r for r in all_rows
+                if r.get("expiryDate", "").upper() == selected_expiry.upper()
+            ] if selected_expiry else all_rows
+
+            if not rows:
+                rows = all_rows  # fallback: use all rows
+
             strikes: List[OptionChainStrike] = []
             total_ce_oi = 0
             total_pe_oi = 0
-            
-            for row in filtered.get("data", []):
-                strike_price = float(row.get("strikePrice", 0))
-                
-                ce = row.get("CE", {})
-                pe = row.get("PE", {})
-                
-                ce_oi = int(ce.get("openInterest", 0))
-                pe_oi = int(pe.get("openInterest", 0))
+
+            for row in rows:
+                strike_price = float(row.get("strikePrice") or 0)
+                ce = row.get("CE") or {}
+                pe = row.get("PE") or {}
+
+                ce_oi = int(ce.get("openInterest") or 0)
+                pe_oi = int(pe.get("openInterest") or 0)
                 total_ce_oi += ce_oi
                 total_pe_oi += pe_oi
-                
+
                 strikes.append(OptionChainStrike(
                     strike=strike_price,
                     expiry=selected_expiry,
                     ce_oi=ce_oi,
-                    ce_change_oi=int(ce.get("changeinOpenInterest", 0)),
-                    ce_volume=int(ce.get("totalTradedVolume", 0)),
-                    ce_iv=float(ce.get("impliedVolatility", 0)),
-                    ce_ltp=float(ce.get("lastPrice", 0)),
-                    ce_bid=float(ce.get("bidprice", 0)),
-                    ce_ask=float(ce.get("askPrice", 0)),
+                    ce_change_oi=int(ce.get("changeinOpenInterest") or 0),
+                    ce_volume=int(ce.get("totalTradedVolume") or 0),
+                    ce_iv=float(ce.get("impliedVolatility") or 0),
+                    ce_ltp=float(ce.get("lastPrice") or 0),
+                    ce_bid=float(ce.get("bidprice") or 0),
+                    ce_ask=float(ce.get("askPrice") or 0),
                     pe_oi=pe_oi,
-                    pe_change_oi=int(pe.get("changeinOpenInterest", 0)),
-                    pe_volume=int(pe.get("totalTradedVolume", 0)),
-                    pe_iv=float(pe.get("impliedVolatility", 0)),
-                    pe_ltp=float(pe.get("lastPrice", 0)),
-                    pe_bid=float(pe.get("bidprice", 0)),
-                    pe_ask=float(pe.get("askPrice", 0)),
+                    pe_change_oi=int(pe.get("changeinOpenInterest") or 0),
+                    pe_volume=int(pe.get("totalTradedVolume") or 0),
+                    pe_iv=float(pe.get("impliedVolatility") or 0),
+                    pe_ltp=float(pe.get("lastPrice") or 0),
+                    pe_bid=float(pe.get("bidprice") or 0),
+                    pe_ask=float(pe.get("askPrice") or 0),
                 ))
-            
-            # Calculate PCR and Max Pain
+
+            if not strikes:
+                logger.warning("NSE option chain: no strikes parsed for %s expiry=%s", sym, selected_expiry)
+                return None
+
             pcr_oi = total_pe_oi / total_ce_oi if total_ce_oi > 0 else 0.0
             max_pain = self._calculate_max_pain(strikes, spot)
             atm_strike = self._find_atm_strike(strikes, spot)
-            
+
+            logger.info("NSE option chain OK: %d strikes for %s %s (CE OI=%d, PE OI=%d)",
+                        len(strikes), sym, selected_expiry, total_ce_oi, total_pe_oi)
+
             return OptionChainData(
-                underlying=underlying.upper(),
+                underlying=sym,
                 spot=spot,
                 expiry=selected_expiry,
                 timestamp=datetime.now(),
@@ -445,7 +517,7 @@ def _run_async(coro):
 def get_nse_option_chain_sync(underlying: str, expiry: Optional[str] = None) -> Optional[OptionChainData]:
     """Synchronous wrapper for get_option_chain."""
     service = get_indian_market_data_service()
-    return _run_async(service.get_option_chain(underlying, expiry))
+    return service._fetch_option_chain_sync(underlying, expiry)
 
 
 def get_delivery_data_sync(symbol: str) -> Optional[DeliveryData]:

@@ -216,22 +216,42 @@ def add_savings_goal(
     payload: SavingsGoalCreate,
     db: Session = Depends(get_db),
 ):
-    return create_savings_goal(db, payload)
+    goal = create_savings_goal(db, payload)
+    progress = (goal.current_amount / goal.target_amount * 100) if goal.target_amount > 0 else 0
+    days_left = (goal.deadline - date.today()).days
+    return SavingsGoalOut(
+        id=goal.id,
+        name=goal.name,
+        target_amount=goal.target_amount,
+        current_amount=goal.current_amount,
+        deadline=goal.deadline,
+        category=goal.category,
+        priority=goal.priority,
+        created_at=goal.created_at,
+        progress_percent=progress,
+        days_remaining=days_left,
+    )
 
 
 @router.get("/goals", response_model=list[SavingsGoalOut])
 def list_savings_goals(db: Session = Depends(get_db)):
     goals = get_savings_goals(db)
-    # Add calculated fields
     result = []
     for goal in goals:
         progress = (goal.current_amount / goal.target_amount * 100) if goal.target_amount > 0 else 0
         days_left = (goal.deadline - date.today()).days
-        result.append({
-            **goal.__dict__,
-            "progress_percent": progress,
-            "days_remaining": days_left,
-        })
+        result.append(SavingsGoalOut(
+            id=goal.id,
+            name=goal.name,
+            target_amount=goal.target_amount,
+            current_amount=goal.current_amount,
+            deadline=goal.deadline,
+            category=goal.category,
+            priority=goal.priority,
+            created_at=goal.created_at,
+            progress_percent=progress,
+            days_remaining=days_left,
+        ))
     return result
 
 
@@ -247,11 +267,18 @@ def update_goal_progress(
     
     progress = (goal.current_amount / goal.target_amount * 100) if goal.target_amount > 0 else 0
     days_left = (goal.deadline - date.today()).days
-    return {
-        **goal.__dict__,
-        "progress_percent": progress,
-        "days_remaining": days_left,
-    }
+    return SavingsGoalOut(
+        id=goal.id,
+        name=goal.name,
+        target_amount=goal.target_amount,
+        current_amount=goal.current_amount,
+        deadline=goal.deadline,
+        category=goal.category,
+        priority=goal.priority,
+        created_at=goal.created_at,
+        progress_percent=progress,
+        days_remaining=days_left,
+    )
 
 
 @router.delete("/goals/{goal_id}")
@@ -277,16 +304,21 @@ def add_bill_reminder(
 @router.get("/bills", response_model=list[BillReminderOut])
 def list_bill_reminders(db: Session = Depends(get_db)):
     bills = get_bill_reminders(db)
-    # Add calculated fields
     result = []
     for bill in bills:
         days_until_due = (bill.due_date - date.today()).days
-        is_overdue = days_until_due < 0
-        result.append({
-            **bill.__dict__,
-            "days_until_due": days_until_due,
-            "is_overdue": is_overdue,
-        })
+        result.append(BillReminderOut(
+            id=bill.id,
+            name=bill.name,
+            amount=bill.amount,
+            due_date=bill.due_date,
+            category=bill.category,
+            is_paid=bill.is_paid,
+            reminder_days=bill.reminder_days,
+            created_at=bill.created_at,
+            days_until_due=days_until_due,
+            is_overdue=days_until_due < 0,
+        ))
     return result
 
 

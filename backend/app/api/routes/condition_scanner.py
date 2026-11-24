@@ -1492,7 +1492,7 @@ async def explain_strategy(strategy_id: int, db: Session = Depends(get_db)):
         f"Write 2-3 sentences covering: what it does, when it fires, and its historical edge."
     )
 
-    explanation = call_llm(prompt, max_tokens=200, temperature=0.3)
+    explanation = call_llm(prompt, max_tokens=600, temperature=0.3, caller="condition_scanner_explain")
     if not explanation:
         raise HTTPException(status_code=503, detail="LLM call failed — check logs")
 

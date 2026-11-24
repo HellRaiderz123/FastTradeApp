@@ -807,6 +807,36 @@ async def get_nse_snapshots(
         db.close()
 
 
+# ── Debug: NSE option chain test ──────────────────────────────────────────
+
+@router.get("/option-chain-debug/{symbol}")
+async def debug_nse_option_chain(symbol: str):
+    """
+    Debug endpoint: fetch NSE option chain and return raw OI/volume counts.
+    Use this to verify NSE data is flowing before the options page uses it.
+    GET /api/nse/option-chain-debug/NIFTY
+    """
+    from app.services.indian_market_data_service import get_indian_market_data_service
+    svc = get_indian_market_data_service()
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(_nse_executor, svc._fetch_option_chain_sync, symbol.upper(), None)
+    if not data:
+        return {"error": "NSE option chain returned None", "symbol": symbol}
+    return {
+        "symbol": data.underlying,
+        "spot": data.spot,
+        "expiry": data.expiry,
+        "total_strikes": len(data.strikes),
+        "total_ce_oi": data.total_ce_oi,
+        "total_pe_oi": data.total_pe_oi,
+        "sample_strikes": [
+            {"strike": s.strike, "ce_oi": s.ce_oi, "pe_oi": s.pe_oi,
+             "ce_ltp": s.ce_ltp, "pe_ltp": s.pe_ltp, "ce_iv": s.ce_iv}
+            for s in data.strikes[:5]
+        ],
+    }
+
+
 # ── Debug: manually trigger NSE filing alert job ───────────────────────────
 
 @router.post("/filing-alerts/run-now")

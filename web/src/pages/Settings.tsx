@@ -10,6 +10,25 @@ const DEFAULT_IV_LIMITS: Record<string, { min_atm_dist_pct: number; max_risk_pct
   HIGH: { min_atm_dist_pct: 0.8, max_risk_pct_capital: 5.0 },
 };
 
+// Normalize legacy ZERODHA_* mode strings to broker-agnostic values
+function normalizeMode(mode: string | undefined): string {
+  if (!mode) return 'DRY_RUN';
+  const map: Record<string, string> = {
+    ZERODHA_LIVE: 'LIVE',
+    ZERODHA_DRY_RUN: 'DRY_RUN',
+    ZERODHA_PAPER: 'PAPER_TRADING',
+    PAPER: 'PAPER_TRADING',
+    DRY: 'DRY_RUN',
+  };
+  return map[mode.toUpperCase()] ?? mode;
+}
+
+const EXECUTION_MODES = [
+  { value: 'DRY_RUN', label: 'Dry Run' },
+  { value: 'LIVE', label: 'Live' },
+  { value: 'PAPER_TRADING', label: 'Paper Trading' },
+];
+
 const Settings: React.FC = () => {
   const { showToast } = useToast();
   const { capital, setCapital, darkMode, toggleDarkMode } = useTradeStore();
@@ -33,14 +52,14 @@ const Settings: React.FC = () => {
   const [zerodhaStatus, setZerodhaStatus] = useState({
     api_key_set: false,
     access_token_set: false,
-    execution_mode: 'ZERODHA_DRY_RUN',
+    execution_mode: 'DRY_RUN',
   });
   const [zerodhaForm, setZerodhaForm] = useState({
     apiKey: '',
     apiSecret: '',
     requestToken: '',
     accessToken: '',
-    executionMode: 'ZERODHA_DRY_RUN',
+    executionMode: 'DRY_RUN',
   });
   const [zerodhaLoading, setZerodhaLoading] = useState(false);
   const [zerodhaMessage, setZerodhaMessage] = useState('');
@@ -62,7 +81,7 @@ const Settings: React.FC = () => {
   // INDMoney settings
   const [indmoneyStatus, setIndmoneyStatus] = useState({
     access_token_set: false,
-    execution_mode: 'ZERODHA_DRY_RUN',
+    execution_mode: 'DRY_RUN',
   });
   const [indmoneyForm, setIndmoneyForm] = useState({
     accessToken: '',
@@ -174,14 +193,15 @@ const Settings: React.FC = () => {
       // Handle axios response structure - data is nested in .data
       const data = response.data || response;
       console.log('Zerodha settings loaded:', data);
+      const normalizedMode = normalizeMode(data.execution_mode);
       setZerodhaStatus({
         api_key_set: data.api_key_set === true,
         access_token_set: data.access_token_set === true,
-        execution_mode: data.execution_mode || 'ZERODHA_DRY_RUN',
+        execution_mode: normalizedMode,
       });
       setZerodhaForm(prev => ({ 
         ...prev, 
-        executionMode: data.execution_mode || 'ZERODHA_DRY_RUN' 
+        executionMode: normalizedMode,
       }));
     } catch (error) {
       console.error('Error loading settings:', error);
@@ -206,7 +226,7 @@ const Settings: React.FC = () => {
       console.log('INDMoney settings loaded:', data);
       setIndmoneyStatus({
         access_token_set: data.access_token_set === true,
-        execution_mode: data.execution_mode || 'ZERODHA_DRY_RUN',
+        execution_mode: normalizeMode(data.execution_mode),
       });
     } catch (error) {
       console.error('Error loading INDMoney settings:', error);
@@ -575,7 +595,7 @@ const Settings: React.FC = () => {
                 activeBroker === 'ZERODHA' ? 'bg-orange-600 text-white' : 'bg-purple-600 text-white'
               }`}>{activeBroker}</div>
             </div>
-            <p className="text-xs text-muted-foreground mt-3">💡 Change broker from the header dropdown. Market data always uses Zerodha.</p>
+            <p className="text-xs text-muted-foreground mt-3">💡 Change broker from the header dropdown. Market data source is controlled by CANDLES_SOURCE env var.</p>
           </div>
         </SettingsCard>
 
@@ -584,22 +604,27 @@ const Settings: React.FC = () => {
             <div className="flex items-center justify-between mb-2">
               <span className="text-foreground font-medium">Current Mode:</span>
               <div className={`px-3 py-1 rounded-full font-semibold text-sm ${
-                zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' ? 'bg-green-600 text-white' : 'bg-red-600 text-white'
+                zerodhaStatus.execution_mode === 'LIVE' ? 'bg-red-600 text-white' :
+                zerodhaStatus.execution_mode === 'DRY_RUN' ? 'bg-yellow-600 text-white' :
+                'bg-green-600 text-white'
               }`}>
-                {zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' ? '🟢 Dry Run' : '🔴 Live'}
+                {zerodhaStatus.execution_mode === 'LIVE' ? '🔴 Live' :
+                 zerodhaStatus.execution_mode === 'DRY_RUN' ? '🟡 Dry Run' : '🟢 Paper'}
               </div>
             </div>
             <p className="text-sm text-muted-foreground">
-              {zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' ? 'Testing mode — no real money at risk.' : 'Live mode — real trades with actual funds.'}
+              {zerodhaStatus.execution_mode === 'LIVE' ? 'Live mode — real trades with actual funds.' :
+               zerodhaStatus.execution_mode === 'DRY_RUN' ? 'Dry run — orders logged but not sent.' :
+               'Paper trading — simulated fills using live LTP.'}
             </p>
           </div>
           <div className="grid grid-cols-3 gap-2 mb-4">
-            {['ZERODHA_DRY_RUN', 'ZERODHA_LIVE', 'PAPER_TRADING'].map((mode) => (
-              <button key={mode} onClick={() => handleSetExecutionMode(mode)} disabled={zerodhaLoading}
+            {EXECUTION_MODES.map(({ value, label }) => (
+              <button key={value} onClick={() => handleSetExecutionMode(value)} disabled={zerodhaLoading}
                 className={`py-2 px-2 rounded-lg font-semibold transition text-xs ${
-                  zerodhaForm.executionMode === mode ? 'bg-green-600 text-white' : 'bg-muted text-foreground hover:bg-accent'
+                  zerodhaForm.executionMode === value ? 'bg-green-600 text-white' : 'bg-muted text-foreground hover:bg-accent'
                 } disabled:opacity-50`}>
-                {mode.replace(/_/g, ' ')}
+                {label}
               </button>
             ))}
           </div>
@@ -649,9 +674,9 @@ const Settings: React.FC = () => {
             max="100"
           />
           <div className="mt-2 p-3 bg-blue-500/10 border border-blue-500/30 rounded text-sm text-blue-600 dark:text-blue-700 dark:text-blue-200">
-            <strong>💡 Tip:</strong> In {zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' ? <span className="text-blue-100">Dry Run mode</span> : <span className="text-orange-100">Live mode</span>}, set this higher to test more strategies.
-            {zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' && ' Recommended: 10-20 trades for testing.'}
-            {zerodhaStatus.execution_mode === 'ZERODHA_LIVE' && ' Recommended: 2-5 trades for live trading.'}
+            <strong>💡 Tip:</strong> In {zerodhaStatus.execution_mode !== 'LIVE' ? <span className="text-blue-100">non-live mode</span> : <span className="text-orange-100">Live mode</span>}, set this higher to test more strategies.
+            {zerodhaStatus.execution_mode !== 'LIVE' && ' Recommended: 10-20 trades for testing.'}
+            {zerodhaStatus.execution_mode === 'LIVE' && ' Recommended: 2-5 trades for live trading.'}
           </div>
         </div>
       </SettingsCard>
@@ -1173,25 +1198,25 @@ const Settings: React.FC = () => {
         <div className="space-y-4 mt-6 pt-6 border-t border-border">
           <label className="block text-sm font-medium text-foreground">Execution Mode</label>
           <div className="grid grid-cols-3 gap-2">
-            {['ZERODHA_DRY_RUN', 'ZERODHA_LIVE', 'PAPER_TRADING'].map((mode) => (
+            {EXECUTION_MODES.map(({ value, label }) => (
               <button
-                key={mode}
-                onClick={() => handleSetExecutionMode(mode)}
+                key={value}
+                onClick={() => handleSetExecutionMode(value)}
                 disabled={zerodhaLoading}
                 className={`py-2 px-3 rounded-lg font-semibold transition text-sm ${
-                  zerodhaForm.executionMode === mode
+                  zerodhaForm.executionMode === value
                     ? 'bg-green-600 text-white'
                     : 'bg-muted text-foreground hover:bg-accent'
                 } disabled:opacity-50`}
               >
-                {mode}
+                {label}
               </button>
             ))}
           </div>
           <p className="text-xs text-muted-foreground">
-            {zerodhaForm.executionMode === 'ZERODHA_DRY_RUN' && 'Simulated trading - no real trades'}
-            {zerodhaForm.executionMode === 'ZERODHA_LIVE' && '⚠️ Real trading - use with caution'}
-            {zerodhaForm.executionMode === 'PAPER_TRADING' && 'Paper trading mode'}
+            {zerodhaForm.executionMode === 'DRY_RUN' && 'Dry run — orders logged but not sent.'}
+            {zerodhaForm.executionMode === 'LIVE' && '⚠️ Real trading — use with caution.'}
+            {zerodhaForm.executionMode === 'PAPER_TRADING' && 'Paper trading — simulated fills using live LTP.'}
           </p>
         </div>
 
@@ -1354,7 +1379,7 @@ const Settings: React.FC = () => {
         </div>
 
         <div className="mt-3 p-3 bg-blue-900/20 border border-blue-700/50 rounded text-xs text-blue-700 dark:text-blue-200">
-          💡 INDMoney is used for order execution. Market data (charts, options chain) uses Zerodha.
+          💡 INDMoney is used for order execution when ACTIVE_BROKER=INDMONEY. Market data source is set separately via CANDLES_SOURCE.
         </div>
 
         {indmoneyMessage && (
@@ -1370,21 +1395,19 @@ const Settings: React.FC = () => {
           <div className="flex justify-between items-center">
             <span className="text-muted-foreground">Account Type</span>
             <span className="font-medium text-foreground">
-              {zerodhaStatus.execution_mode === 'ZERODHA_LIVE' && 'Zerodha Live'}
-              {zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' && 'Zerodha Dry Run'}
-              {zerodhaStatus.execution_mode === 'PAPER_TRADING' && 'Paper Trading'}
+              {activeBroker} — {EXECUTION_MODES.find(m => m.value === zerodhaStatus.execution_mode)?.label ?? zerodhaStatus.execution_mode}
             </span>
           </div>
           <div className="flex justify-between items-center">
             <span className="text-muted-foreground">Status</span>
             <span className={`font-medium ${
-              zerodhaStatus.execution_mode === 'ZERODHA_LIVE' ? 'text-red-400' :
-              zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' ? 'text-yellow-400' :
+              zerodhaStatus.execution_mode === 'LIVE' ? 'text-red-400' :
+              zerodhaStatus.execution_mode === 'DRY_RUN' ? 'text-yellow-400' :
               'text-green-400'
             }`}>
-              {zerodhaStatus.execution_mode === 'ZERODHA_LIVE' && '⚠️ Live Trading'}
-              {zerodhaStatus.execution_mode === 'ZERODHA_DRY_RUN' && 'Simulated'}
-              {zerodhaStatus.execution_mode === 'PAPER_TRADING' && 'Active'}
+              {zerodhaStatus.execution_mode === 'LIVE' && '⚠️ Live Trading'}
+              {zerodhaStatus.execution_mode === 'DRY_RUN' && 'Dry Run'}
+              {zerodhaStatus.execution_mode === 'PAPER_TRADING' && 'Paper Trading'}
             </span>
           </div>
           <div className="flex justify-between items-center">

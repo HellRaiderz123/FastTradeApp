@@ -107,7 +107,19 @@ const OptionsChain: React.FC = () => {
         setExpiry(expiryList[0]);
       }
     } catch (err) {
-      console.error('Error fetching expiries:', err);
+      // Broker unavailable — generate NSE-style weekly expiries client-side
+      // NIFTY/FINNIFTY expire on Thursday (4), BANKNIFTY on Wednesday (3)
+      const today = new Date();
+      const generated: string[] = [];
+      const expiryDay = symbol === 'BANKNIFTY' ? 3 : 4; // Wed=3, Thu=4
+      for (let i = 0; i < 6; i++) {
+        const d = new Date(today);
+        const daysUntil = (expiryDay - d.getDay() + 7) % 7 || 7;
+        d.setDate(d.getDate() + daysUntil + i * 7);
+        generated.push(d.toISOString().split('T')[0]);
+      }
+      setExpiries(generated);
+      if (generated.length > 0 && !expiry) setExpiry(generated[0]);
     }
   };
 
@@ -120,9 +132,16 @@ const OptionsChain: React.FC = () => {
       setChainData(response.data);
       setLoading(false);
     } catch (err: any) {
-      console.error('Chain error:', err);
-      setError(err.response?.data?.detail || 'Failed to load options chain');
-      setLoading(false);
+      // Broker unavailable — try NSE direct
+      try {
+        const nseResponse = await optionsAPI.getNseChain(symbol, expiry);
+        setChainData(nseResponse.data);
+        setLoading(false);
+      } catch (nseErr: any) {
+        console.error('Chain error:', nseErr);
+        setError(err.response?.data?.detail || 'Failed to load options chain');
+        setLoading(false);
+      }
     }
   };
 
@@ -187,11 +206,12 @@ const OptionsChain: React.FC = () => {
       if (Math.abs(changePercent) < 0.5) return null;
 
       // On expiry day, call/put premiums decay regardless of direction — skip pure premium signals
-      if (isExpiryDay && oi === 0) return null;
+      if (isExpiryDay && oi === 0 && vol === 0) return null;
 
-      // Use OI ratio if available, else volume ratio as fallback
-      const ratio = oi > 0 && avgOi > 0 ? oi / avgOi : vol > 0 && avgVol > 0 ? vol / avgVol : 0;
-      if (ratio === 0) return null;
+      // Only use OI-based ratio — do NOT fall back to volume for buildup signals
+      // (volume alone cannot confirm buildup; OI is required)
+      if (oi === 0 || avgOi === 0) return null;
+      const ratio = oi / avgOi;
 
       let label: BuildupLabel | null = null;
       if (changePercent >= 0.5 && ratio >= 1.15) label = 'Long Buildup';

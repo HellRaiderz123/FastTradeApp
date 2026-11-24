@@ -1,0 +1,44 @@
+# Core API
+fastapi==0.110.0
+uvicorn[standard]==0.29.0
+pydantic==2.6.4
+
+# Technical Indicators
+ta==0.11.0
+
+# HTTP / Broker / Utils
+requests==2.31.0
+httpx==0.27.0
+python-dateutil==2.9.0.post0
+kiteconnect==5.0.1
+feedparser==6.0.11
+beautifulsoup4==4.12.3
+
+# Database
+sqlalchemy==2.0.29
+aiosqlite>=0.19.0
+psycopg2-binary>=2.9.0
+
+# Environment & Config
+python-dotenv==1.0.1
+
+# Monitoring & Notifications
+psutil==5.9.8
+websockets==12.0
+APScheduler==3.10.4
+
+# Misc
+pyotp>=2.9.0
+pymupdf>=1.23.0
+tweepy>=4.17.0
+textblob>=0.20.1
+plotly==5.19.0
+boto3>=1.34.0
+
+# MF CAS PDF parser
+casparser>=1.4.0
+python-multipart>=0.0.9
+
+# ML extras (small, fast to install)
+shap>=0.45.0
+optuna>=3.6.0

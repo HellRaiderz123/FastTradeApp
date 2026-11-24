@@ -104,7 +104,7 @@ def exchange_request_token_for_access_token(
             db,
             access_token,
             user_id=user_id,
-            ttl=timedelta(days=60),
+            ttl=timedelta(hours=23),  # Zerodha tokens expire after 24h
         )
         
         logger.info(f"✅ Zerodha session created for user {user_id}")

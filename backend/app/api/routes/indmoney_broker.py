@@ -352,6 +352,34 @@ def debug_option_lookup(
     }
 
 
+@router.get("/holdings")
+def get_indmoney_holdings() -> Dict[str, Any]:
+    """
+    Fetch equity holdings (Demat/CNC) from INDMoney /portfolio/holdings.
+    Returns normalized list under `holdings` key.
+    """
+    try:
+        client = get_indmoney_client()
+        payload = client.get_holdings()
+        holdings_list = _extract_list(payload, ["holdings", "data", "equity"])
+        normalized = [
+            {
+                "tradingsymbol": str(_pick(h, ["trading_symbol", "tradingsymbol", "symbol", "security_desc"], "")),
+                "quantity": _to_int(_pick(h, ["quantity", "qty", "holdingQty"], 0)),
+                "average_price": _to_float(_pick(h, ["average_price", "avg_price", "avgPrice"], 0.0)),
+                "last_price": _to_float(_pick(h, ["last_price", "ltp", "live_price"], 0.0)),
+                "pnl": _to_float(_pick(h, ["pnl", "unrealised", "unrealized_pnl"], 0.0)),
+                "security_id": str(_pick(h, ["security_id", "scrip_code"], "")),
+                "raw": h,
+            }
+            for h in holdings_list
+        ]
+        return {"holdings": normalized, "count": len(normalized), "raw": payload}
+    except Exception as e:
+        logger.error("Error fetching INDMoney holdings: %s", e)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch holdings: {e}")
+
+
 @router.get("/positions")
 def get_indmoney_positions(
     segment: str = "derivative",

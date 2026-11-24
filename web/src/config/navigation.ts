@@ -34,6 +34,8 @@ import {
   MonitorDot,
   Layers,
   FlaskConical,
+  FlaskRound,
+  LayoutDashboard,
 } from 'lucide-react'
 
 export interface NavItem {
@@ -124,6 +126,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { path: '/ml', icon: Brain, label: 'ML Center' },
       { path: '/ai-assistant', icon: Bot, label: 'AI Assistant' },
       { path: '/ai-analysis', icon: BarChart3, label: 'AI Analysis' },
+      { path: '/model-playground', icon: FlaskRound, label: 'Model Playground' },
       { path: '/quant-bot', icon: Activity, label: 'Quant Bot' },
       { path: '/signal-reconciliation', icon: RefreshCw, label: 'Signal Reconciliation' },
       { path: '/fii-dii', icon: ArrowUpDown, label: 'FII / DII' },
@@ -146,6 +149,7 @@ export const NAV_SECTIONS: NavSection[] = [
     id: 'system',
     label: 'System',
     items: [
+      { path: '/wealth', icon: LayoutDashboard, label: 'Wealth Dashboard' },
       { path: '/finance', icon: Wallet, label: 'Finance' },
       { path: '/scheduled-jobs', icon: Activity, label: 'Scheduled Jobs' },
       { path: '/system-metrics', icon: MonitorDot, label: 'System Metrics' },

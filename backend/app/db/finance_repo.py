@@ -67,8 +67,15 @@ def backfill_merchants(db: Session) -> int:
 
 # ============= TRANSACTIONS =============
 def _sync_postgres_id_sequence(db: Session, model):
-    """No-op: sequence sync is Postgres-only, not needed for SQLite."""
-    pass
+    """Reset the PostgreSQL serial sequence to max(id) to avoid PK conflicts."""
+    table = model.__tablename__
+    try:
+        db.execute(text(
+            f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+            f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"
+        ))
+    except Exception:
+        pass  # SQLite or sequence not applicable
 
 
 def create_transactions(

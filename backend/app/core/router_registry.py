@@ -91,6 +91,7 @@ def register_all_routers(app: "FastAPI") -> None:
         filing_analysis as filing_analysis_routes,
         learning as learning_routes,
     )
+    from app.api.routes.wealth import router as wealth_router
     if _ml_enabled:
         from app.api.routes import ml
     from app.api.routes.paper_mtm import router as paper_mtm_router
@@ -180,6 +181,7 @@ def register_all_routers(app: "FastAPI") -> None:
     app.include_router(nse_data_routes.router, dependencies=auth_dep)
     app.include_router(filing_analysis_routes.router, dependencies=auth_dep)
     app.include_router(learning_routes.router, dependencies=auth_dep)
+    app.include_router(wealth_router, dependencies=auth_dep)
 
     # ─── Alexa (uses its own auth) ────────────────────────────────────────────
     app.include_router(alexa.router)

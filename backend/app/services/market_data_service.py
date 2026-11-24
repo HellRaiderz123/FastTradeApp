@@ -398,9 +398,9 @@ class INDMoneyDataAdapter(BrokerDataAdapter):
                 resp.raise_for_status()
                 full_data = (resp.json().get("data") or {}).get(scrip_code) or {}
                 ltp = _clean_num(full_data.get("live_price") or full_data.get("ltp"), 0.0)
-                open_p = _clean_num(full_data.get("day_open"), 0.0)
-                high_p = _clean_num(full_data.get("day_high"), 0.0)
-                low_p = _clean_num(full_data.get("day_low"), 0.0)
+                open_p = _clean_num(full_data.get("open") or full_data.get("day_open"), 0.0)
+                high_p = _clean_num(full_data.get("high") or full_data.get("day_high"), 0.0)
+                low_p = _clean_num(full_data.get("low") or full_data.get("day_low"), 0.0)
                 prev_close = _clean_num(full_data.get("prev_close") or full_data.get("close"), 0.0)
                 volume = _clean_num(full_data.get("volume"), 0)
                 oi = _clean_num(full_data.get("oi") or full_data.get("open_interest"), 0)
@@ -514,9 +514,25 @@ class INDMoneyDataAdapter(BrokerDataAdapter):
                     mkt_data = resp.json().get("data") or {}
                     for scrip in batch:
                         entry = mkt_data.get(scrip) or {}
-                        agg = entry.get("aggregate") or entry.get("market_depth", {}).get("aggregate") or {}
-                        oi_map[scrip] = int(_clean_num(agg.get("open_interest") or agg.get("oi"), 0))
-                        depth = entry.get("market_depth", {}).get("depth") or []
+                        # Try multiple known INDMoney OI field paths
+                        md_block = entry.get("market_depth") or {}
+                        agg = (
+                            entry.get("aggregate")
+                            or md_block.get("aggregate")
+                            or entry.get("oi_data")
+                            or {}
+                        )
+                        raw_oi = (
+                            agg.get("open_interest")
+                            or agg.get("oi")
+                            or agg.get("openInterest")
+                            or entry.get("open_interest")
+                            or entry.get("oi")
+                            or entry.get("openInterest")
+                            or 0
+                        )
+                        oi_map[scrip] = int(_clean_num(raw_oi, 0))
+                        depth = md_block.get("depth") or entry.get("depth") or []
                         if depth:
                             buy0 = (depth[0].get("buy") or {})
                             sell0 = (depth[0].get("sell") or {})

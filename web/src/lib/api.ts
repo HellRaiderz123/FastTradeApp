@@ -309,20 +309,17 @@ export const screenerAPI = {
 
 // Options Chain APIs
 export const optionsAPI = {
-  // Get full options chain with real market data from Zerodha
-  // REAL DATA: Uses live premiums, volume, OI from Zerodha API
+  // Get full options chain with real market data from broker, falls back to NSE
   getChain: (symbol: string, expiry?: string) =>
     api.get(`/options/real/chain/${symbol}`, { params: { expiry } }),
-  
-  // Get available expiry dates from actual Zerodha instruments
+
+  // Get available expiry dates from active broker
   getExpiries: (symbol: string) =>
     api.get(`/options/real/expiries/${symbol}`),
-  
-  // OLD STUB ENDPOINTS (simulated data):
-  // getChain: (symbol: string, expiry?: string) =>
-  //   api.get(`/options/chain/${symbol}`, { params: { expiry } }),
-  // getExpiries: (symbol: string) =>
-  //   api.get(`/options/expiries/${symbol}`),
+
+  // NSE-only chain (no broker required) — OI, volume, IV direct from NSE
+  getNseChain: (symbol: string, expiry?: string) =>
+    api.get(`/options/real/nse/${symbol}`, { params: { expiry } }),
 };
 
 // System Control APIs
@@ -640,7 +637,7 @@ export const financeAPI = {
     api.get('/finance/goals'),
 
   updateSavingsGoalAmount: (goalId: number, amount: number) =>
-    api.patch(`/finance/goals/${goalId}`, { amount }),
+    api.patch(`/finance/goals/${goalId}`, null, { params: { amount } }),
 
   deleteSavingsGoal: (goalId: number) =>
     api.delete(`/finance/goals/${goalId}`),
@@ -692,6 +689,11 @@ export const financeAPI = {
 
   getZerodhaHoldings: () =>
     api.get('/zerodha/holdings'),
+};
+
+// Wealth APIs
+export const wealthAPI = {
+  getSummary: () => api.get('/wealth/summary'),
 };
 
 // Trade Cost APIs

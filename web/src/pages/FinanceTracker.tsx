@@ -88,6 +88,7 @@ const normalizeDate = (raw: string): string => {
 export default function FinanceTracker() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(false);
+  const [selectedYear, setSelectedYear] = useState<string>(String(new Date().getFullYear()));
   const [selectedMonth, setSelectedMonth] = useState<string>("ALL");
   const [open, setOpen] = useState(false);
 
@@ -111,20 +112,26 @@ export default function FinanceTracker() {
     setTransactions(data);
   };
 
-  // 🔹 Month options
+  // 🔹 Year options
+  const availableYears = Array.from(
+    new Set(transactions.map(t => t.date.slice(0, 4)))
+  ).sort().reverse();
+
+  // 🔹 Month options (scoped to selected year)
   const availableMonths = Array.from(
-    new Set(transactions.map(t => getMonthKey(t.date)))
-  )
-    .sort()
-    .reverse();
+    new Set(
+      transactions
+        .filter(t => t.date.slice(0, 4) === selectedYear)
+        .map(t => getMonthKey(t.date))
+    )
+  ).sort().reverse();
 
   // 🔹 Filtered data
-  const filteredTransactions =
-    selectedMonth === "ALL"
-      ? transactions
-      : transactions.filter(
-          t => getMonthKey(t.date) === selectedMonth
-        );
+  const filteredTransactions = transactions.filter(t => {
+    if (t.date.slice(0, 4) !== selectedYear) return false;
+    if (selectedMonth !== "ALL" && getMonthKey(t.date) !== selectedMonth) return false;
+    return true;
+  });
 
   // 🔹 Delete
   const deleteTransaction = async (index: number) => {
@@ -205,6 +212,17 @@ export default function FinanceTracker() {
         </button>
 
         <div className="flex items-center gap-3">
+          {/* Year Filter */}
+          <select
+            value={selectedYear}
+            onChange={(e) => { setSelectedYear(e.target.value); setSelectedMonth("ALL"); }}
+            className="bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-sm"
+          >
+            {availableYears.map(y => (
+              <option key={y} value={y}>{y}</option>
+            ))}
+          </select>
+
           {/* Month Filter */}
           <select
             value={selectedMonth}

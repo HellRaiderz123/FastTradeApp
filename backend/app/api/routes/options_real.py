@@ -1,36 +1,85 @@
 """
-Real Options Chain — broker-agnostic.
-
-Fetches actual option premiums, OI, volume, and IV from whichever broker
-is active (ZERODHA or INDMONEY). Set ACTIVE_BROKER in backend/.env.
-Falls back to the other broker automatically if the primary is unavailable.
+Real Options Chain — uses INDMoney /market/option-chain directly.
+Expiry dates come from the instruments cache (already loaded at startup).
 """
 
 from fastapi import APIRouter, HTTPException
-from datetime import datetime, timedelta
-from typing import Dict, Any, Optional
+from datetime import datetime, timedelta, date
+from typing import Dict, Any, Optional, List
 import logging
 import math
+import requests
 
 from app.services.market_data_service import get_market_data_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/options/real", tags=["options_real"])
 
+_IND_INDEX_SCRIP = {
+    "NIFTY":      "40000001",
+    "BANKNIFTY":  "40000003",
+    "FINNIFTY":   "40000076",
+    "MIDCPNIFTY": "40000031",
+    "SENSEX":     "1",
+    "BANKEX":     "12",
+}
 
-# ── Black-Scholes helpers ──────────────────────────────────────────────────
+_STRIKE_STEP = {
+    "NIFTY": 50, "BANKNIFTY": 100, "FINNIFTY": 50, "MIDCPNIFTY": 25,
+    "SENSEX": 100, "BANKEX": 100,
+}
 
-def _bs_price(spot: float, strike: float, t: float, vol: float, r: float, opt_type: str) -> float:
-    if t <= 0 or vol <= 0:
-        return max(spot - strike, 0) if opt_type == "CE" else max(strike - spot, 0)
-    sqrt_t = math.sqrt(t)
-    d1 = (math.log(spot / strike) + (r + 0.5 * vol ** 2) * t) / (vol * sqrt_t)
-    d2 = d1 - vol * sqrt_t
-    N = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
-    if opt_type == "CE":
-        return spot * N(d1) - strike * math.exp(-r * t) * N(d2)
-    return strike * math.exp(-r * t) * N(-d2) - spot * N(-d1)
 
+# ── Expiry helpers ─────────────────────────────────────────────────────────
+
+def _get_expiries_from_instruments(symbol: str) -> List[date]:
+    """Read real expiry dates from the instruments cache loaded at startup."""
+    # Try INDMoney instruments cache directly first (most reliable)
+    try:
+        from app.core.broker.indstocks.market_data import _instruments_cache
+        cache = _instruments_cache()
+        prefix = f"{symbol.upper()}|"
+        today = date.today()
+        expiries = set()
+        for key in cache:
+            if key.startswith(prefix):
+                parts = key.split("|")
+                if len(parts) == 4:
+                    try:
+                        expiries.add(date.fromisoformat(parts[1]))
+                    except ValueError:
+                        pass
+        result = sorted(e for e in expiries if e >= today)
+        if result:
+            return result
+    except Exception as e:
+        logger.warning("instruments cache direct lookup failed for %s: %s", symbol, e)
+
+    # Fallback: go through the service (tries all adapters)
+    try:
+        svc = get_market_data_service()
+        expiries = svc.get_option_expiries(symbol)
+        if expiries:
+            return expiries
+    except Exception as e:
+        logger.warning("service expiry lookup failed for %s: %s", symbol, e)
+    return []
+
+
+def _nearest_expiry(symbol: str) -> date:
+    """Return the nearest upcoming expiry from instruments cache."""
+    expiries = _get_expiries_from_instruments(symbol)
+    today = date.today()
+    future = [e for e in expiries if e >= today]
+    if future:
+        return future[0]
+    # Hard fallback: next Monday (NIFTY current schedule) — 7 days out to be safe
+    logger.warning("No expiries in instruments cache for %s, using 7-day fallback", symbol)
+    days_to_monday = (7 - today.weekday()) % 7 or 7
+    return today + timedelta(days=days_to_monday)
+
+
+# ── Black-Scholes (fallback when broker doesn't return Greeks) ─────────────
 
 def _calc_iv(ltp: float, spot: float, strike: float, t: float, r: float, opt_type: str) -> float:
     if ltp <= 0 or t <= 0:
@@ -41,17 +90,16 @@ def _calc_iv(ltp: float, spot: float, strike: float, t: float, r: float, opt_typ
     vol = 0.3
     sqrt_t = math.sqrt(t)
     N_pdf = lambda x: math.exp(-0.5 * x ** 2) / math.sqrt(2 * math.pi)
+    N = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
     for _ in range(50):
-        price = _bs_price(spot, strike, t, vol, r, opt_type)
         d1 = (math.log(spot / strike) + (r + 0.5 * vol ** 2) * t) / (vol * sqrt_t)
+        d2 = d1 - vol * sqrt_t
+        bs = (spot * N(d1) - strike * math.exp(-r * t) * N(d2)) if opt_type == "CE" else (strike * math.exp(-r * t) * N(-d2) - spot * N(-d1))
         vega = spot * N_pdf(d1) * sqrt_t
-        diff = price - ltp
-        if abs(diff) < 0.001:
+        diff = bs - ltp
+        if abs(diff) < 0.001 or vega < 1e-10:
             break
-        if vega < 1e-10:
-            break
-        vol -= diff / vega
-        vol = max(0.001, min(vol, 5.0))
+        vol = max(0.001, min(vol - diff / vega, 5.0))
     return round(vol * 100, 2)
 
 
@@ -59,7 +107,7 @@ def _calc_greeks(spot: float, strike: float, t: float, vol_pct: float, r: float,
     try:
         vol = vol_pct / 100.0
         if t <= 0 or vol <= 0:
-            return {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0, "rho": 0.0}
+            return {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
         sqrt_t = math.sqrt(t)
         d1 = (math.log(spot / strike) + (r + 0.5 * vol ** 2) * t) / (vol * sqrt_t)
         d2 = d1 - vol * sqrt_t
@@ -70,226 +118,368 @@ def _calc_greeks(spot: float, strike: float, t: float, vol_pct: float, r: float,
         if opt_type == "CE":
             delta = round(N(d1), 4)
             theta = round((-spot * N_pdf(d1) * vol / (2 * sqrt_t) - r * strike * math.exp(-r * t) * N(d2)) / 365, 4)
-            rho = round(strike * t * math.exp(-r * t) * N(d2) / 100, 4)
         else:
             delta = round(-N(-d1), 4)
             theta = round((-spot * N_pdf(d1) * vol / (2 * sqrt_t) + r * strike * math.exp(-r * t) * N(-d2)) / 365, 4)
-            rho = round(-strike * t * math.exp(-r * t) * N(-d2) / 100, 4)
-        return {"delta": delta, "gamma": gamma, "theta": theta, "vega": vega, "rho": rho}
+        return {"delta": delta, "gamma": gamma, "theta": theta, "vega": vega}
     except Exception:
-        return {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0, "rho": 0.0}
+        return {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
 
 
-# ── In-process caches ──────────────────────────────────────────────────────
+# ── Cache ──────────────────────────────────────────────────────────────────
 
-_CHAIN_CACHE: Dict[str, Dict[str, Any]] = {}
-_EXPIRY_CACHE: Dict[str, Dict[str, Any]] = {}
+_CHAIN_CACHE: Dict[str, Any] = {}
+_EXPIRY_CACHE: Dict[str, Any] = {}
 
 
-def _cache_get(cache: Dict[str, Dict[str, Any]], key: str, ttl_seconds: int) -> Optional[Any]:
-    payload = cache.get(key)
-    if not payload:
+def _cache_get(cache: Dict, key: str, ttl: int) -> Optional[Any]:
+    p = cache.get(key)
+    if not p:
         return None
-    if (datetime.now() - payload["ts"]).total_seconds() > ttl_seconds:
+    if (datetime.now() - p["ts"]).total_seconds() > ttl:
         cache.pop(key, None)
         return None
-    return payload.get("value")
+    return p["value"]
 
 
-def _cache_set(cache: Dict[str, Dict[str, Any]], key: str, value: Any) -> None:
+def _cache_set(cache: Dict, key: str, value: Any) -> None:
     cache[key] = {"ts": datetime.now(), "value": value}
 
 
-# ── Routes ─────────────────────────────────────────────────────────────────
+# ── INDMoney /market/option-chain ──────────────────────────────────────────
 
-@router.get("/chain/{symbol}")
-async def get_real_option_chain(symbol: str, expiry: Optional[str] = None):
-    """
-    Fetch real option chain data from the active broker (Zerodha or INDMoney).
-
-    Args:
-        symbol: NIFTY, BANKNIFTY, FINNIFTY
-        expiry: Date in YYYY-MM-DD format (defaults to nearest expiry)
-    """
+def _fetch_indmoney_chain(symbol: str, expiry_date: date) -> Optional[Dict]:
+    """Call INDMoney /market/option-chain. Returns data dict or None."""
     try:
-        symbol = symbol.upper().strip()
-        svc = get_market_data_service()
+        from app.core.broker.indstocks.market_data import _access_token, _rate_limiter, BASE_URL
 
-        # 1. Get spot price
-        spot_quote = svc.get_spot_quote(symbol)
-        if not spot_quote or not spot_quote.last_price:
-            active = svc.get_active_adapter()
-            broker_name = active.name if active else "any broker"
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    f"Could not fetch spot price for {symbol} from {broker_name}. "
-                    "Ensure your broker session is active (check Settings)."
-                ),
-            )
+        scrip_id = _IND_INDEX_SCRIP.get(symbol.upper())
+        if not scrip_id:
+            logger.warning("No INDMoney scrip ID for %s", symbol)
+            return None
 
-        spot = float(spot_quote.last_price)
-        active_adapter = svc.get_active_adapter()
-        data_source = active_adapter.name if active_adapter else "UNKNOWN"
-        logger.info("Spot price for %s: %s (via %s)", symbol, spot, data_source)
+        _rate_limiter.wait()
+        resp = requests.get(
+            f"{BASE_URL}/market/option-chain",
+            params={
+                "exchange": "NSE",
+                "segment": "INDEX",
+                "underlying-scrip": scrip_id,
+                "expiry": expiry_date.strftime("%Y-%m-%d"),
+                "strike_count": 15,
+            },
+            headers={"Authorization": _access_token()},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            logger.warning("INDMoney option-chain %s %s: HTTP %s — %s",
+                           symbol, expiry_date, resp.status_code, resp.text[:200])
+            return None
 
-        # 2. Resolve expiry
-        if not expiry:
-            today = datetime.now().date()
-            days_until_tuesday = (1 - today.weekday()) % 7 or 7
-            expiry_date = today + timedelta(days=days_until_tuesday)
-        else:
-            expiry_date = datetime.strptime(expiry, "%Y-%m-%d").date()
+        body = resp.json()
+        if body.get("status") != "success":
+            logger.warning("INDMoney option-chain non-success for %s %s: %s", symbol, expiry_date, body)
+            return None
 
-        cache_key = f"{symbol}:{expiry_date.isoformat()}"
-        cached = _cache_get(_CHAIN_CACHE, cache_key, ttl_seconds=12)
-        if cached is not None:
-            return cached
+        data = body.get("data") or {}
+        strikes = data.get("strikes") or {}
+        logger.info("INDMoney option-chain %s %s: %d strikes", symbol, expiry_date, len(strikes))
+        return data
+    except Exception as e:
+        logger.warning("INDMoney option-chain fetch failed for %s %s: %s", symbol, expiry_date, e)
+        return None
 
-        # 3. Get available strikes for this expiry
-        available_pairs = set(svc.get_option_strikes(symbol, expiry_date))
-        if not available_pairs:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No options found for {symbol} expiry {expiry_date}",
-            )
 
-        # 4. Determine ATM ± 10 strikes
-        strike_step = 50 if symbol == "NIFTY" else 100
-        atm_strike = round(spot / strike_step) * strike_step
-        strikes_to_fetch = [atm_strike + i * strike_step for i in range(-10, 11)]
+def _build_chain(data: Dict, spot: float, expiry_date: date) -> Dict[int, Dict]:
+    """Convert INDMoney response into standard chain format."""
+    today = date.today()
+    days_to_expiry = (expiry_date - today).days
+    t = max(days_to_expiry / 365, 0.001)
+    r = 0.07
 
-        # 5. Build tradingsymbols for available strikes (broker-native format)
-        symbols_to_quote = []
-        strike_map: Dict[str, tuple] = {}
-        for strike in strikes_to_fetch:
-            for opt_type in ("CE", "PE"):
-                if (int(strike), opt_type) in available_pairs:
-                    ts = active_adapter.build_option_symbol(
-                        underlying=symbol,
-                        expiry=expiry_date,
-                        strike=int(strike),
-                        opt_type=opt_type,
-                    )
-                    symbols_to_quote.append(ts)
-                    strike_map[ts] = (strike, opt_type)
+    spot = float(data.get("underlying_ltp") or spot)
+    strikes_raw: Dict[str, Dict] = data.get("strikes") or {}
+    chain: Dict[int, Dict] = {}
 
-        if not symbols_to_quote:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No valid option symbols found for strikes around {atm_strike}",
-            )
+    for strike_str, legs in strikes_raw.items():
+        try:
+            strike = int(float(strike_str))
+        except ValueError:
+            continue
 
-        # 6. Fetch quotes via active broker
-        quotes = svc.get_option_quotes(symbols_to_quote)
-        if not quotes:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    f"Broker API returned no option quotes for {symbol} {expiry_date}. "
-                    "Please try again in a few moments."
-                ),
-            )
+        chain[strike] = {"strike": strike, "call": None, "put": None}
 
-        # 7. Build option chain
-        today = datetime.now().date()
-        days_to_expiry = (expiry_date - today).days
-        chain_data: Dict[int, Dict] = {}
-
-        for tradingsymbol, q in quotes.items():
-            if tradingsymbol not in strike_map:
+        for opt_type, leg_key, side_key in [("CE", "ce", "call"), ("PE", "pe", "put")]:
+            leg = legs.get(leg_key) or {}
+            if not leg:
                 continue
-            strike, opt_type = strike_map[tradingsymbol]
-            if strike not in chain_data:
-                chain_data[strike] = {"strike": strike, "call": None, "put": None}
 
-            ltp = q.ltp
-            close = q.close
-            change = ltp - close
-            change_pct = round(change / close * 100, 2) if close > 0 else 0.0
+            ltp = float(leg.get("last_price") or 0)
+            prev_close = float(leg.get("previous_close_price") or ltp)
+            oi = int(leg.get("oi") or 0)
+            prev_oi = int(leg.get("previous_oi") or 0)
+            volume = int(leg.get("volume") or 0)
+            iv = float(leg.get("iv") or 0)
+            bid = float(leg.get("top_bid_price") or 0)
+            ask = float(leg.get("top_ask_price") or 0)
 
-            t = max(days_to_expiry / 365, 0.001)
-            r = 0.07
-            iv = _calc_iv(ltp, spot, strike, t, r, opt_type)
-            greeks = _calc_greeks(spot, strike, t, iv, r, opt_type)
+            change = ltp - prev_close
+            change_pct = round(change / prev_close * 100, 2) if prev_close > 0 else 0.0
+
+            g = leg.get("greeks") or {}
+            if g:
+                greeks = {
+                    "delta": float(g.get("delta") or 0),
+                    "gamma": float(g.get("gamma") or 0),
+                    "theta": float(g.get("theta") or 0),
+                    "vega":  float(g.get("vega") or 0),
+                }
+            else:
+                if iv == 0:
+                    iv = _calc_iv(ltp, spot, strike, t, r, opt_type)
+                greeks = _calc_greeks(spot, strike, t, iv, r, opt_type)
 
             intrinsic = max(spot - strike, 0) if opt_type == "CE" else max(strike - spot, 0)
-            option_data = {
+
+            chain[strike][side_key] = {
                 "ltp": ltp,
                 "change": round(change, 2),
                 "change_percent": change_pct,
-                "volume": q.volume,
-                "oi": q.oi,
+                "volume": volume,
+                "oi": oi,
+                "prev_oi": prev_oi,
+                "oi_change": oi - prev_oi,
                 "iv": iv,
                 "delta": greeks["delta"],
                 "gamma": greeks["gamma"],
                 "theta": greeks["theta"],
-                "vega": greeks["vega"],
-                "rho": greeks["rho"],
-                "bid": q.bid,
-                "ask": q.ask,
-                "high": q.high,
-                "low": q.low,
-                "open": q.open,
-                "close": close,
+                "vega":  greeks["vega"],
+                "rho": 0.0,
+                "bid": bid,
+                "ask": ask,
+                "high": 0.0, "low": 0.0, "open": 0.0,
+                "close": prev_close,
                 "intrinsic": intrinsic,
                 "time_value": max(ltp - intrinsic, 0),
             }
 
-            if opt_type == "CE":
-                chain_data[strike]["call"] = option_data
-            else:
-                chain_data[strike]["put"] = option_data
+    return chain
 
-        # 8. Sort and return
-        strikes_list = [chain_data[s] for s in sorted(chain_data)]
-        response_payload = {
+
+# ── Zerodha fallback chain builder ───────────────────────────────────────────
+
+def _fetch_zerodha_chain(symbol: str, expiry_date: date, spot: float) -> Optional[Dict]:
+    """Build option chain from Zerodha NFO bulk quotes when INDMoney is unavailable."""
+    try:
+        from app.services.market_data_service import get_market_data_service
+        svc = get_market_data_service()
+        strikes_raw = svc.get_option_strikes(symbol, expiry_date)
+        if not strikes_raw:
+            return None
+
+        nfo_symbols = []
+        for strike, opt_type in strikes_raw:
+            sym = svc.get_active_adapter().build_option_symbol(symbol, expiry_date, strike, opt_type)
+            nfo_symbols.append(sym)
+
+        quotes = svc.get_option_quotes(nfo_symbols)
+        if not quotes:
+            return None
+
+        today = date.today()
+        t = max((expiry_date - today).days / 365, 0.001)
+        r = 0.07
+        strike_step = _STRIKE_STEP.get(symbol, 50)
+        atm_strike = round(spot / strike_step) * strike_step
+
+        chain: Dict[int, Dict] = {}
+        for sym, q in quotes.items():
+            parsed = None
+            try:
+                from app.core.market.ltp import _parse_zerodha_option_symbol
+                parsed = _parse_zerodha_option_symbol(sym)
+            except Exception:
+                pass
+            if not parsed:
+                continue
+            _, _, strike, opt_type = parsed
+            side_key = "call" if opt_type == "CE" else "put"
+            ltp = float(q.ltp)
+            prev_close = float(q.close) if q.close else ltp
+            iv = _calc_iv(ltp, spot, strike, t, r, opt_type)
+            greeks = _calc_greeks(spot, strike, t, iv, r, opt_type)
+            intrinsic = max(spot - strike, 0) if opt_type == "CE" else max(strike - spot, 0)
+            chain.setdefault(strike, {"strike": strike, "call": None, "put": None})
+            chain[strike][side_key] = {
+                "ltp": ltp,
+                "change": round(ltp - prev_close, 2),
+                "change_percent": round((ltp - prev_close) / prev_close * 100, 2) if prev_close else 0.0,
+                "volume": int(q.volume),
+                "oi": int(q.oi),
+                "prev_oi": 0,
+                "oi_change": 0,
+                "iv": iv,
+                "delta": greeks["delta"], "gamma": greeks["gamma"],
+                "theta": greeks["theta"], "vega": greeks["vega"], "rho": 0.0,
+                "bid": float(q.bid), "ask": float(q.ask),
+                "high": 0.0, "low": 0.0, "open": 0.0, "close": prev_close,
+                "intrinsic": intrinsic, "time_value": max(ltp - intrinsic, 0),
+            }
+
+        if not chain:
+            return None
+
+        strikes_list = [chain[s] for s in sorted(chain)]
+        return {
             "symbol": symbol,
             "spot": round(spot, 2),
             "expiry": expiry_date.strftime("%Y-%m-%d"),
-            "days_to_expiry": days_to_expiry,
+            "days_to_expiry": (expiry_date - today).days,
             "strikes": strikes_list,
             "atm_strike": atm_strike,
             "total_strikes": len(strikes_list),
-            "data_source": data_source,
+            "data_source": "ZERODHA",
             "timestamp": datetime.now().isoformat(),
         }
-        _cache_set(_CHAIN_CACHE, cache_key, response_payload)
-        return response_payload
+    except Exception as e:
+        logger.warning("Zerodha chain fallback failed for %s %s: %s", symbol, expiry_date, e)
+        return None
+
+
+# ── Routes ─────────────────────────────────────────────────────────────────
+
+@router.get("/debug-oi/{symbol}")
+async def debug_oi(symbol: str):
+    """Debug: shows what INDMoney returns. GET /api/options/real/debug-oi/NIFTY"""
+    import asyncio
+    symbol = symbol.upper()
+    expiries = _get_expiries_from_instruments(symbol)
+    today = date.today()
+    candidates = [e for e in expiries if e >= today][:4]
+    if not candidates:
+        # fallback: try next 3 Tuesdays
+        for i in range(3):
+            delta = (1 - today.weekday()) % 7 or 7
+            candidates.append(today + timedelta(days=delta + i * 7))
+
+    loop = asyncio.get_running_loop()
+    results = []
+    for exp in candidates:
+        data = await loop.run_in_executor(None, _fetch_indmoney_chain, symbol, exp)
+        strikes = (data or {}).get("strikes") or {}
+        results.append({
+            "expiry": str(exp),
+            "strikes_count": len(strikes),
+            "underlying_ltp": (data or {}).get("underlying_ltp"),
+            "sample": [
+                {"strike": k,
+                 "ce_oi": (v.get("ce") or {}).get("oi"),
+                 "pe_oi": (v.get("pe") or {}).get("oi")}
+                for k, v in list(strikes.items())[:3]
+            ] if strikes else [],
+        })
+        if strikes:
+            break  # found working expiry
+
+    return {"symbol": symbol, "instruments_expiries": [str(e) for e in expiries[:6]], "results": results}
+
+
+@router.get("/chain/{symbol}")
+async def get_real_option_chain(symbol: str, expiry: Optional[str] = None):
+    """Fetch real option chain from INDMoney with OI, volume, IV, Greeks."""
+    import asyncio
+
+    try:
+        symbol = symbol.upper().strip()
+
+        # Resolve expiry from instruments cache
+        if expiry:
+            expiry_date = datetime.strptime(expiry, "%Y-%m-%d").date()
+        else:
+            expiry_date = _nearest_expiry(symbol)
+
+        cache_key = f"{symbol}:{expiry_date.isoformat()}"
+        cached = _cache_get(_CHAIN_CACHE, cache_key, ttl=30)
+        if cached is not None:
+            return cached
+
+        # Get spot
+        svc = get_market_data_service()
+        spot_quote = svc.get_spot_quote(symbol)
+        spot = float(spot_quote.last_price) if spot_quote else 0.0
+
+        loop = asyncio.get_running_loop()
+
+        # Try INDMoney native option-chain first; fall back to Zerodha NFO quotes
+        ind_data = await loop.run_in_executor(None, _fetch_indmoney_chain, symbol, expiry_date)
+
+        if not ind_data or not ind_data.get("strikes"):
+            # Zerodha fallback: build chain from NFO bulk quotes
+            zerodha_payload = await loop.run_in_executor(
+                None, _fetch_zerodha_chain, symbol, expiry_date, spot
+            )
+            if zerodha_payload:
+                _cache_set(_CHAIN_CACHE, cache_key, zerodha_payload)
+                return zerodha_payload
+            raise HTTPException(
+                status_code=503,
+                detail=f"No option chain data for {symbol} {expiry_date} from any broker. "
+                       f"Instruments cache expiries: "
+                       f"{[str(e) for e in _get_expiries_from_instruments(symbol)[:4]]}",
+            )
+
+        if not spot:
+            spot = float(ind_data.get("underlying_ltp") or 0)
+
+        chain = _build_chain(ind_data, spot, expiry_date)
+        strike_step = _STRIKE_STEP.get(symbol, 50)
+        atm_strike = round(spot / strike_step) * strike_step
+        strikes_list = [chain[s] for s in sorted(chain)]
+
+        total_oi = sum(
+            (s.get("call") or {}).get("oi", 0) + (s.get("put") or {}).get("oi", 0)
+            for s in strikes_list
+        )
+        logger.info("Chain %s %s: %d strikes, total OI=%d", symbol, expiry_date, len(strikes_list), total_oi)
+
+        payload = {
+            "symbol": symbol,
+            "spot": round(spot, 2),
+            "expiry": expiry_date.strftime("%Y-%m-%d"),
+            "days_to_expiry": (expiry_date - date.today()).days,
+            "strikes": strikes_list,
+            "atm_strike": atm_strike,
+            "total_strikes": len(strikes_list),
+            "data_source": "INDMONEY",
+            "timestamp": datetime.now().isoformat(),
+        }
+        _cache_set(_CHAIN_CACHE, cache_key, payload)
+        return payload
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error("Real options chain error: %s", e, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to fetch real options chain: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch options chain: {e}")
 
 
 @router.get("/expiries/{symbol}")
 async def get_real_expiries(symbol: str):
-    """Get available expiry dates from the active broker."""
-    try:
-        symbol = symbol.upper()
-        cached = _cache_get(_EXPIRY_CACHE, symbol, ttl_seconds=120)
-        if cached is not None:
-            return cached
+    """Get expiry dates from instruments cache (loaded at startup from INDMoney)."""
+    symbol = symbol.upper()
+    cached = _cache_get(_EXPIRY_CACHE, symbol, ttl=300)
+    if cached:
+        return cached
 
-        svc = get_market_data_service()
-        expiries = svc.get_option_expiries(symbol)
-        if not expiries:
-            raise HTTPException(status_code=404, detail=f"No options found for {symbol}")
+    expiries = _get_expiries_from_instruments(symbol)
+    if not expiries:
+        raise HTTPException(status_code=404, detail=f"No expiries found for {symbol}. Instruments may not be synced yet.")
 
-        active = svc.get_active_adapter()
-        response_payload = {
-            "symbol": symbol,
-            "expiries": [e.strftime("%Y-%m-%d") for e in expiries],
-            "count": len(expiries),
-            "data_source": active.name if active else "UNKNOWN",
-        }
-        _cache_set(_EXPIRY_CACHE, symbol, response_payload)
-        return response_payload
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Error fetching real expiries: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+    payload = {
+        "symbol": symbol,
+        "expiries": [e.strftime("%Y-%m-%d") for e in expiries],
+        "count": len(expiries),
+        "data_source": "INDMONEY",
+    }
+    _cache_set(_EXPIRY_CACHE, symbol, payload)
+    return payload
