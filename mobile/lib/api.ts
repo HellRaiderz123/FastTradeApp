@@ -428,8 +428,15 @@ export const backtestAPI = {
 };
 
 export const optionsAPI = {
+  // Primary: real broker chain (same as web)
   getChain: (symbol: string, expiry?: string) =>
-    api.get(`/options/chain/${symbol}`, { params: expiry ? { expiry } : {} }),
+    api.get(`/options/real/chain/${symbol}`, { params: expiry ? { expiry } : {} }),
+  // NSE fallback (no broker required)
+  getNseChain: (symbol: string, expiry?: string) =>
+    api.get(`/options/real/nse/${symbol}`, { params: expiry ? { expiry } : {} }),
+  // Expiries from active broker
+  getExpiries: (symbol: string) =>
+    api.get(`/options/real/expiries/${symbol}`),
 };
 
 // ── Watchlists ──────────────────────────────────────────────────────
@@ -536,15 +543,26 @@ export const candleAPI = {
 };
 
 export const settingsAPI = {
-  getZerodhaSettings: () => api.get('/settings/zerodha').then((res) => res.data),
+  getZerodhaSettings: () => api.get('/settings/zerodha'),
   saveZerodhaCredentials: (credentials: { api_key: string; api_secret: string }) =>
     api.post('/settings/zerodha/credentials', credentials),
   saveZerodhaToken: (token: { access_token: string }) =>
     api.post('/settings/zerodha/token', token),
-  generateZerodhaToken: (credentials: { api_key: string; api_secret: string }) =>
-    api.post('/settings/zerodha/generate-token', credentials),
+  generateZerodhaToken: (data: { request_token: string }) =>
+    api.post('/settings/zerodha/generate-token', data),
+  getZerodhaSessionStatus: () =>
+    api.get('/settings/zerodha/session-status'),
   setExecutionMode: (mode: string) =>
-    api.post(`/settings/execution-mode?mode=${mode}`),
+    api.post('/settings/execution-mode', {}, { params: { mode } }),
+  // INDMoney
+  getINDMoneySettings: () =>
+    api.get('/settings/indmoney'),
+  saveINDMoneyToken: (token: { access_token: string }) =>
+    api.post('/settings/indmoney/token', token),
+  indmoneyLogin: (client_id: string, mpin: string, totp: string) =>
+    api.post('/indmoney/login', { client_id, mpin, totp }),
+  getINDMoneySessionStatus: () =>
+    api.get('/indmoney/session-status'),
 };
 
 // ── Auth ─────────────────────────────────────────────────────────────

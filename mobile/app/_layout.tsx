@@ -77,21 +77,22 @@ export default function Layout() {
         title: 'Scanner',
         tabBarIcon: ({ focused }) => <TabIcon name="search-outline" focused={focused} />,
       }} />
-      <Tabs.Screen name="journal" options={{
-        title: 'Journal',
-        tabBarIcon: ({ focused }) => <TabIcon name="book-outline" focused={focused} />,
+      <Tabs.Screen name="strategies" options={{
+        title: 'Strategies',
+        tabBarIcon: ({ focused }) => <TabIcon name="layers-outline" focused={focused} />,
       }} />
       <Tabs.Screen name="ai" options={{
         title: 'AI',
         tabBarIcon: ({ focused }) => <TabIcon name="sparkles-outline" focused={focused} />,
       }} />
-      <Tabs.Screen name="settings" options={{
-        title: 'Settings',
-        tabBarIcon: ({ focused }) => <TabIcon name="settings-outline" focused={focused} />,
-      }} />
+      <Tabs.Screen name="journal" options={{ href: null }} />
+      <Tabs.Screen name="settings" options={{ href: null }} />
       <Tabs.Screen name="dashboard" options={{ href: null }} />
       <Tabs.Screen name="backtest" options={{ href: null }} />
-      <Tabs.Screen name="strategies" options={{ href: null }} />
+      <Tabs.Screen name="strategies" options={{
+        title: 'Strategies',
+        tabBarIcon: ({ focused }) => <TabIcon name="layers-outline" focused={focused} />,
+      }} />
       <Tabs.Screen name="strategyBuilder" options={{ href: null }} />
       <Tabs.Screen name="optionChain" options={{ href: null }} />
       <Tabs.Screen name="autoTrader" options={{ href: null }} />

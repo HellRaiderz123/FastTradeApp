@@ -10,6 +10,7 @@ import {
   getDefaultApiBaseUrl,
   persistAiApiBaseUrl,
   persistApiBaseUrl,
+  settingsAPI,
   syncAiApiBaseUrlFromStorage,
   syncApiBaseUrlFromStorage,
   systemAPI,
@@ -45,6 +46,14 @@ export default function SettingsScreen() {
   const [savingApiBase, setSavingApiBase] = useState(false);
   const [savingAiApiBase, setSavingAiApiBase] = useState(false);
 
+  // INDMoney
+  const [indmoneySession, setIndmoneySession] = useState<{ active: boolean; client_id?: string; expires_at?: string } | null>(null);
+  const [indmoneyLoginForm, setIndmoneyLoginForm] = useState({ client_id: '', mpin: '', totp: '' });
+  const [indmoneyLoginLoading, setIndmoneyLoginLoading] = useState(false);
+  const [indmoneyTokenInput, setIndmoneyTokenInput] = useState('');
+  const [indmoneyTokenLoading, setIndmoneyTokenLoading] = useState(false);
+  const [showIndmoneyToken, setShowIndmoneyToken] = useState(false);
+
   const load = useCallback(async () => {
     try {
       const resolvedApiBase = await syncApiBaseUrlFromStorage();
@@ -52,9 +61,10 @@ export default function SettingsScreen() {
       setApiBaseInput(resolvedApiBase);
       setAiApiBaseInput(resolvedAiApiBase);
 
-      const [systemRes, profileRes] = await Promise.allSettled([
+      const [systemRes, profileRes, indmoneyRes] = await Promise.allSettled([
         systemAPI.status(),
         authAPI.me(),
+        settingsAPI.getINDMoneySessionStatus(),
       ]);
 
       if (systemRes.status === 'fulfilled') {
@@ -63,6 +73,11 @@ export default function SettingsScreen() {
       if (profileRes.status === 'fulfilled') {
         const data = profileRes.value.data;
         setProfileName(data?.username || data?.email || 'FastTrade Operator');
+      }
+      if (indmoneyRes.status === 'fulfilled') {
+        setIndmoneySession(indmoneyRes.value.data || { active: false });
+      } else {
+        setIndmoneySession({ active: false });
       }
       setToggles((prev) => ({ ...prev, faceId: biometricEnabled }));
     } catch {}
@@ -173,6 +188,43 @@ export default function SettingsScreen() {
     setSavingAiApiBase(false);
   };
 
+  const handleINDMoneyLogin = async () => {
+    const { client_id, mpin, totp } = indmoneyLoginForm;
+    if (!client_id.trim() || !mpin.trim() || !totp.trim()) {
+      Alert.alert('Missing fields', 'Client ID, MPIN, and TOTP are all required.');
+      return;
+    }
+    setIndmoneyLoginLoading(true);
+    try {
+      await settingsAPI.indmoneyLogin(client_id.trim(), mpin.trim(), totp.trim());
+      setIndmoneyLoginForm({ client_id: '', mpin: '', totp: '' });
+      const res = await settingsAPI.getINDMoneySessionStatus();
+      setIndmoneySession(res.data || { active: false });
+      Alert.alert('Success', 'INDMoney login successful.');
+    } catch (e: any) {
+      Alert.alert('Login failed', e?.response?.data?.detail || 'Check credentials and try again.');
+    }
+    setIndmoneyLoginLoading(false);
+  };
+
+  const handleSaveINDMoneyToken = async () => {
+    if (!indmoneyTokenInput.trim()) {
+      Alert.alert('Empty token', 'Paste your INDstocks access token first.');
+      return;
+    }
+    setIndmoneyTokenLoading(true);
+    try {
+      await settingsAPI.saveINDMoneyToken({ access_token: indmoneyTokenInput.trim() });
+      setIndmoneyTokenInput('');
+      const res = await settingsAPI.getINDMoneySessionStatus();
+      setIndmoneySession(res.data || { active: false });
+      Alert.alert('Saved', 'INDMoney access token saved.');
+    } catch (e: any) {
+      Alert.alert('Failed', e?.response?.data?.detail || 'Could not save token.');
+    }
+    setIndmoneyTokenLoading(false);
+  };
+
   const handleLogout = () => {
     Alert.alert('Sign Out', 'This will clear your mobile session.', [
       { text: 'Cancel', style: 'cancel' },
@@ -263,7 +315,7 @@ export default function SettingsScreen() {
               <PrimaryButton title="Save URL" onPress={handleSaveApiBase} loading={savingApiBase} style={styles.connectionButton} />
               <PrimaryButton title="Reset" onPress={handleResetApiBase} variant="ghost" style={styles.connectionButton} />
             </View>
-            <Text style={styles.connectionHint}>Tip: use `10.0.2.2` for Android emulator, `127.0.0.1`/`localhost` for iOS simulator, and your PC&apos;s LAN IP on a real phone.</Text>
+            <Text style={styles.connectionHint}>Tip: use 10.0.2.2 for Android emulator, 127.0.0.1/localhost for iOS simulator, and your PC's LAN IP on a real phone.</Text>
             <InfoRow label="Active URL" value={getApiBaseUrl()} />
             <Text style={[styles.inputLabel, { marginTop: 10 }]}>AI Base URL</Text>
             <TextInput
@@ -282,6 +334,85 @@ export default function SettingsScreen() {
             <InfoRow label="Active AI URL" value={getAiApiBaseUrl()} />
             <InfoRow label="Theme" value="Metallic Night" />
             <InfoRow label="Layout" value="Expo Router tabs" />
+          </GlassCard>
+
+          <GlassCard style={styles.sectionCard}>
+            <Text style={styles.sectionTitle}>INDMoney</Text>
+
+            {/* Session status */}
+            <View style={styles.indmoneyStatus}>
+              <View style={[styles.statusDot, { backgroundColor: indmoneySession?.active ? Colors.green : Colors.red }]} />
+              <Text style={styles.rowTitle}>
+                {indmoneySession?.active ? 'Session Active' : 'Not logged in'}
+              </Text>
+            </View>
+            {indmoneySession?.client_id ? (
+              <Text style={styles.indmoneyMeta}>Client ID: {indmoneySession.client_id}</Text>
+            ) : null}
+            {indmoneySession?.expires_at ? (
+              <Text style={styles.indmoneyMeta}>Expires: {new Date(indmoneySession.expires_at).toLocaleString('en-IN')}</Text>
+            ) : null}
+
+            {/* Login with MPIN + TOTP */}
+            {!indmoneySession?.active && (
+              <>
+                <Text style={[styles.inputLabel, { marginTop: 12 }]}>Client ID</Text>
+                <TextInput
+                  value={indmoneyLoginForm.client_id}
+                  onChangeText={(v) => setIndmoneyLoginForm((f) => ({ ...f, client_id: v }))}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder="INDstocks Client ID"
+                  placeholderTextColor={Colors.textFaint}
+                  style={styles.urlInput}
+                />
+                <Text style={[styles.inputLabel, { marginTop: 8 }]}>MPIN</Text>
+                <TextInput
+                  value={indmoneyLoginForm.mpin}
+                  onChangeText={(v) => setIndmoneyLoginForm((f) => ({ ...f, mpin: v }))}
+                  secureTextEntry
+                  keyboardType="numeric"
+                  placeholder="4–6 digit MPIN"
+                  placeholderTextColor={Colors.textFaint}
+                  style={styles.urlInput}
+                />
+                <Text style={[styles.inputLabel, { marginTop: 8 }]}>TOTP (6-digit)</Text>
+                <TextInput
+                  value={indmoneyLoginForm.totp}
+                  onChangeText={(v) => setIndmoneyLoginForm((f) => ({ ...f, totp: v }))}
+                  keyboardType="numeric"
+                  maxLength={6}
+                  placeholder="123456"
+                  placeholderTextColor={Colors.textFaint}
+                  style={styles.urlInput}
+                />
+                <View style={[styles.connectionActions, { marginTop: 10 }]}>
+                  <PrimaryButton title="Login to INDMoney" onPress={handleINDMoneyLogin} loading={indmoneyLoginLoading} style={styles.connectionButton} />
+                </View>
+              </>
+            )}
+
+            {/* Manual token fallback */}
+            <Text style={[styles.inputLabel, { marginTop: 14 }]}>Or paste token manually</Text>
+            <TextInput
+              value={indmoneyTokenInput}
+              onChangeText={setIndmoneyTokenInput}
+              secureTextEntry={!showIndmoneyToken}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="Paste INDstocks access token"
+              placeholderTextColor={Colors.textFaint}
+              style={styles.urlInput}
+            />
+            <View style={styles.connectionActions}>
+              <PrimaryButton title="Save Token" onPress={handleSaveINDMoneyToken} loading={indmoneyTokenLoading} style={styles.connectionButton} />
+              <PrimaryButton
+                title={showIndmoneyToken ? 'Hide' : 'Show'}
+                onPress={() => setShowIndmoneyToken((v) => !v)}
+                variant="ghost"
+                style={styles.connectionButton}
+              />
+            </View>
           </GlassCard>
 
 <PrimaryButton title="Sign Out" onPress={handleLogout} variant="danger" style={{ marginBottom: 12 }} />
@@ -375,6 +506,9 @@ const styles = StyleSheet.create({
   connectionButton: { flex: 1 },
   connectionHint: { fontSize: 11, color: Colors.textMuted, marginBottom: 8 },
   noteText: { fontSize: 13, color: Colors.textSecondary, marginBottom: 8 },
+  indmoneyStatus: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
+  indmoneyMeta: { fontSize: 11, color: Colors.textMuted, marginBottom: 2 },
   syncButton: { marginTop: 4, borderRadius: Radius.md, overflow: 'hidden' },
   syncGradient: { paddingVertical: 14, alignItems: 'center' },
   syncText: { color: '#fff', fontSize: 15, fontWeight: '700' },

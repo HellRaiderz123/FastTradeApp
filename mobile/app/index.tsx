@@ -263,6 +263,8 @@ export default function Dashboard() {
               <QuickAction label="Research" value="Stocks" icon="search-outline" onPress={() => router.push('/stockResearch')} />
               <QuickAction label="Charts" value="Multi-TF" icon="bar-chart-outline" onPress={() => router.push('/multiTimeframe')} />
               <QuickAction label="Account" value="Funds" icon="wallet-outline" onPress={() => router.push('/account')} />
+              <QuickAction label="Journal" value="Trades" icon="book-outline" onPress={() => router.push('/journal')} />
+              <QuickAction label="Settings" value="Config" icon="settings-outline" onPress={() => router.push('/settings')} />
             </ScrollView>
           </SafeAreaView>
         </LinearGradient>

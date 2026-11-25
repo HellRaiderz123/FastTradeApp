@@ -5,7 +5,7 @@
     "scheme": "fasttrade",
     "version": "2.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/adaptive-icon.png",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
@@ -64,8 +64,8 @@
       ]
     ],
     "extra": {
-      "apiBaseUrl": "https://9a50-182-72-8-182.ngrok-free.app",
-      "aiApiBaseUrl": "https://9a50-182-72-8-182.ngrok-free.app",
+      "apiBaseUrl": "https://c999-2406-7400-94-bf4f-fc96-a882-adf2-d23b.ngrok-free.app",
+      "aiApiBaseUrl": "https://c999-2406-7400-94-bf4f-fc96-a882-adf2-d23b.ngrok-free.app",
       "router": {},
       "eas": {
         "projectId": "3e227c6f-e553-4318-bc3b-516040b3843a"

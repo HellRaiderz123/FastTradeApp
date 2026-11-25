@@ -6,7 +6,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { marketAPI, optionsAPI } from '../lib/api';
+import { optionsAPI } from '../lib/api';
 import { Colors, Spacing, Radius, Gradients } from '../lib/theme';
 import { ScreenHeader, Tag, GlassCard } from '../components/ui';
 
@@ -66,13 +66,24 @@ export default function OptionChainScreen() {
 
   const fetchExpiries = useCallback(async (sym: string) => {
     try {
-      const res = await marketAPI.getAvailableExpiries(sym);
+      const res = await optionsAPI.getExpiries(sym);
       const list: string[] = res.data?.expiries || res.data || [];
       setExpiries(list);
-      if (list.length > 0 && !selectedExpiry) {
-        setSelectedExpiry(list[0]);
+      if (list.length > 0 && !selectedExpiry) setSelectedExpiry(list[0]);
+    } catch {
+      // Broker unavailable — generate NSE-style weekly expiries client-side
+      const today = new Date();
+      const generated: string[] = [];
+      const expiryDay = sym === 'BANKNIFTY' ? 3 : 4;
+      for (let i = 0; i < 6; i++) {
+        const d = new Date(today);
+        const daysUntil = (expiryDay - d.getDay() + 7) % 7 || 7;
+        d.setDate(d.getDate() + daysUntil + i * 7);
+        generated.push(d.toISOString().split('T')[0]);
       }
-    } catch {}
+      setExpiries(generated);
+      if (generated.length > 0 && !selectedExpiry) setSelectedExpiry(generated[0]);
+    }
   }, [selectedExpiry]);
 
   const fetchChain = useCallback(async (sym: string, expiry?: string) => {
@@ -81,7 +92,14 @@ export default function OptionChainScreen() {
       setChain(res.data);
       setLastUpdated(new Date());
     } catch {
-      setChain(null);
+      // Broker unavailable — try NSE direct
+      try {
+        const nseRes = await optionsAPI.getNseChain(sym, expiry);
+        setChain(nseRes.data);
+        setLastUpdated(new Date());
+      } catch {
+        setChain(null);
+      }
     }
     setLoading(false);
     setRefreshing(false);
