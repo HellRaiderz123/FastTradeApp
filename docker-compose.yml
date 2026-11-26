@@ -51,20 +51,5 @@ services:
       retries: 8
       start_period: 120s
 
-  # ─────────────────────────────────────────
-  # React Web UI (Nginx)
-  # ─────────────────────────────────────────
-  frontend:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: fasttrade-frontend
-    restart: unless-stopped
-    ports:
-      - "3000:80"
-    depends_on:
-      backend:
-        condition: service_healthy
-
 volumes:
   fasttrade_pgdata:
