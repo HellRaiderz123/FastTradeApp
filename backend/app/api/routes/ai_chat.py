@@ -104,6 +104,13 @@ def _preferred_tool_choice(message: str, history: list | None = None):
     """
     normalized = " ".join(str(message or "").lower().split())
 
+    # Stock deep-dive: "tell me about X", "what's happening with X", "analyse X"
+    if re.search(
+        r"\b(tell me about|what.{0,10}(about|happening with|going on with)|analyse|analyze|deep.?dive|overview of|brief on|research)\b",
+        normalized,
+    ):
+        return {"type": "function", "function": {"name": "get_stock_quote"}}
+
     # Market data / price lookup
     if re.search(
         r"\b(price|ltp|quote|trading at|current price|what is .{0,20} at|how much is)\b",
@@ -657,8 +664,8 @@ DATA YOU CAN SEE:
 ACTIONS YOU MUST TAKE via tools (never say you cannot do these):
 - Finance: create/update/delete budgets, savings goals, bill reminders, transactions
 - Trading: place_trade, close_position, set_position_sl_tp, run_scanner
-- Market data: get_stock_quote, get_portfolio_summary, get_orders_today
-- Intelligence: get_market_sentiment, get_market_news_summary, get_nse_actions
+- Market data: get_stock_quote, get_portfolio_summary, get_orders_today, get_fundamentals, get_vix, get_fii_dii
+- Intelligence: get_market_sentiment, get_market_news_summary, get_nse_actions, run_screener, get_swing_scan
 - Watchlist: create_watchlist, add/remove symbols, add_nse_news_to_watchlist, get_watchlist_gameplan
 - Analysis: get_strategy_metrics, get_recent_scanner_signals, get_trade_cost_summary
 - Journal: review_trade_journal, trade_autopsy
@@ -669,6 +676,13 @@ TRADE FLOW RULES:
 - Do NOT block a trade because another position is open — multiple positions are allowed
 - Enforce hard risk limits (AI_MAX_ORDER_QTY, AI_MAX_OPEN_POSITIONS, AI_MAX_DAILY_LOSS_INR); explain clearly if a guardrail blocks an order
 - NSE announcements: classify each as HIGH / MEDIUM / LOW impact; present HIGH first
+
+PROACTIVE MULTI-TOOL RULES (MOST IMPORTANT):
+- When user asks about a stock (e.g. "tell me about TCS", "what's happening with INFY"), ALWAYS call ALL of these in the SAME round without asking: get_stock_quote + get_nse_actions + get_market_news_summary(keyword=symbol) + get_fundamentals(symbol). Never ask follow-ups.
+- When user asks for swing trades, breakout stocks, oversold stocks, or screening criteria → call run_screener or get_swing_scan immediately.
+- When user asks about market overview, pre-market plan, or macro context → call get_market_sentiment + get_fii_dii + get_vix together.
+- When user asks about FII, DII, institutional flows, smart money → call get_fii_dii.
+- When user asks about VIX, volatility, fear → call get_vix.
 
 CRITICAL RULES:
 - NEVER invent prices, P&L, dates, or charges — say "data not available" if missing
@@ -1117,6 +1131,83 @@ TOOLS = [
                         "description": "Max symbols to add. Default 10, max 25.",
                     },
                 },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_fundamentals",
+            "description": "Fetch fundamental data for a stock: PE ratio, ROE, ROCE, EPS, debt/equity, 52-week high/low, sector, market cap, OPM, NPM, about. Use when user asks about fundamentals, valuation, financials, or as part of a stock deep-dive.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "NSE stock symbol, e.g. TCS, INFY, RELIANCE"},
+                },
+                "required": ["symbol"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_screener",
+            "description": "Screen NIFTY 50 stocks using technical and fundamental filters. Use when user asks to find stocks matching criteria like 'oversold IT stocks', 'breakout candidates', 'high dividend stocks', 'stocks above 50 MA', etc. Also accepts preset names: breakout, oversold, overbought, high_volume, trending_up, large_cap, value_picks, dividend_yield, quality_growth, momentum_surge, reversal_watch.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "preset": {"type": "string", "description": "Optional preset name to use directly, e.g. breakout, oversold, value_picks, momentum_surge."},
+                    "rsi_min": {"type": "number", "description": "Minimum RSI (0-100)"},
+                    "rsi_max": {"type": "number", "description": "Maximum RSI (0-100)"},
+                    "min_change_percent": {"type": "number", "description": "Minimum % change today"},
+                    "max_change_percent": {"type": "number", "description": "Maximum % change today"},
+                    "price_above_ma": {"type": "integer", "description": "Price must be above this MA period (20, 50, or 200)"},
+                    "sectors": {"type": "array", "items": {"type": "string"}, "description": "Filter by sectors e.g. ['IT', 'Finance', 'Pharma']"},
+                    "min_roe": {"type": "number", "description": "Minimum ROE %"},
+                    "max_pe_ratio": {"type": "number", "description": "Maximum PE ratio"},
+                    "min_dividend_yield": {"type": "number", "description": "Minimum dividend yield %"},
+                    "sort_by": {"type": "string", "description": "Sort by: change_percent, volume, rsi, market_cap. Default change_percent."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_swing_scan",
+            "description": "Scan NIFTY 50 stocks for swing trading opportunities using real daily candles. Returns stocks with bullish/bearish patterns, RSI, ADX, and strength score. Use when user asks for swing trade ideas, best stocks to trade, or swing opportunities.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "strategy": {"type": "string", "description": "Filter by strategy: all, momentum_breakout, oversold_bounce, trend_following, volume_surge, bollinger_squeeze. Default all."},
+                    "min_score": {"type": "integer", "description": "Minimum signal strength score (0-100). Default 60."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_vix",
+            "description": "Fetch India VIX live from NSE with regime interpretation. Use when user asks about VIX, volatility, fear index, or market fear/greed.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_fii_dii",
+            "description": "Fetch FII and DII cash flow data from NSE: net buy/sell, streaks, MTD/YTD totals, F&O positions, sentiment score. Use when user asks about FII activity, DII flows, institutional buying/selling, or smart money.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
                 "required": [],
             },
         },
@@ -2673,6 +2764,100 @@ def _execute_tool(name: str, args: dict, db: Session, auth_token: str | None = N
                 }
             except Exception as e:
                 return {"success": False, "error": f"Could not fetch orders: {e}"}
+
+        elif name == "get_fundamentals":
+            symbol = str(args.get("symbol") or "").strip().upper()
+            if not symbol:
+                return {"success": False, "error": "symbol is required"}
+            try:
+                from app.api.routes.fundamentals import _get_or_refresh
+                data = _get_or_refresh(symbol)
+                return {
+                    "success": True,
+                    "symbol": data.get("symbol"),
+                    "company_name": data.get("company_name"),
+                    "sector": data.get("sector"),
+                    "industry": data.get("industry"),
+                    "about": (data.get("about") or "")[:300],
+                    "pe_ratio": data.get("pe_ratio"),
+                    "roe": data.get("roe"),
+                    "roce": data.get("roce"),
+                    "eps": data.get("eps"),
+                    "opm_pct": data.get("opm_pct"),
+                    "npm_pct": data.get("npm_pct"),
+                    "debt_to_equity": data.get("debt_to_equity"),
+                    "market_cap": data.get("market_cap"),
+                    "book_value": data.get("book_value"),
+                    "dividend_yield": data.get("dividend_yield"),
+                    "week52_high": data.get("week52_high"),
+                    "week52_low": data.get("week52_low"),
+                    "from_cache": data.get("from_cache"),
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Fundamentals fetch failed: {e}"}
+
+        elif name == "run_screener":
+            try:
+                from app.api.routes.screener import ScreenerFilters, filter_stocks
+                import asyncio
+                preset_name = str(args.get("preset") or "").strip().lower()
+                if preset_name:
+                    from app.api.routes.screener import get_presets
+                    presets_data = asyncio.get_event_loop().run_until_complete(get_presets())
+                    preset = next((p for p in presets_data["presets"] if p["id"] == preset_name), None)
+                    filter_args = preset["filters"] if preset else {}
+                else:
+                    filter_args = {k: v for k, v in args.items() if k != "preset" and v is not None}
+                filters = ScreenerFilters(**filter_args)
+                result = asyncio.get_event_loop().run_until_complete(filter_stocks(filters))
+                top = result.get("results", [])[:10]
+                return {
+                    "success": True,
+                    "count": result.get("count"),
+                    "total_scanned": result.get("total_scanned"),
+                    "preset_used": preset_name or None,
+                    "results": [{"symbol": s["symbol"], "ltp": s["ltp"], "change_percent": s["change_percent"], "rsi": s["rsi"], "sector": s["sector"], "pe_ratio": s["pe_ratio"], "roe": s["roe"]} for s in top],
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Screener failed: {e}"}
+
+        elif name == "get_swing_scan":
+            try:
+                import asyncio
+                from app.api.routes.swing_scanner import scan_for_opportunities
+                strategy = str(args.get("strategy") or "all")
+                min_score = int(args.get("min_score") or 60)
+                result = asyncio.get_event_loop().run_until_complete(
+                    scan_for_opportunities(strategy=strategy, min_score=min_score, universe="NIFTY50", db=db)
+                )
+                top = result.get("opportunities", [])[:10]
+                return {
+                    "success": True,
+                    "matches_found": result.get("matches_found"),
+                    "total_scanned": result.get("total_scanned"),
+                    "data_source": result.get("data_source"),
+                    "opportunities": [{"symbol": o["symbol"], "signal": o["signal"], "strength": o["strength"], "patterns": o["patterns"], "rsi": o["indicators"].get("rsi"), "ltp": o["ltp"], "change_percent": o["change_percent"]} for o in top],
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Swing scan failed: {e}"}
+
+        elif name == "get_vix":
+            try:
+                import asyncio
+                from app.api.routes.nse_data import get_vix as _get_vix
+                result = asyncio.get_event_loop().run_until_complete(_get_vix())
+                return {"success": True, **result}
+            except Exception as e:
+                return {"success": False, "error": f"VIX fetch failed: {e}"}
+
+        elif name == "get_fii_dii":
+            try:
+                from app.api.routes.fii_dii import _get_data, _compute_summary
+                data = _get_data()
+                summary = _compute_summary(data)
+                return {"success": True, **summary}
+            except Exception as e:
+                return {"success": False, "error": f"FII/DII fetch failed: {e}"}
 
         else:
             return {"success": False, "error": f"Unknown tool: {name}"}

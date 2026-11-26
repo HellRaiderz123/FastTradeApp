@@ -1,0 +1,418 @@
+{
+  "name": "Morning Briefing",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "cronExpression", "expression": "45 3 * * 1-5" }
+          ]
+        }
+      },
+      "id": "792685f8-797a-479e-a3b2-6e38536ade69",
+      "name": "Schedule 9:15 AM IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-48, 752]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://100.100.175.107:8000/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "username", "value": "=admin" },
+            { "name": "password", "value": "=change_me_now" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2e251976-99b1-4d4e-926e-0f5cd3b9fcc1",
+      "name": "Get Auth Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [160, 752]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/market/ltp/NIFTY",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "a7c7da04-f729-4879-b4ce-dd1cc83a49b4",
+      "name": "01 NIFTY",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 448]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/market/ltp/BANKNIFTY",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "20306579-6914-4011-b46e-0a3e48454197",
+      "name": "02 BANKNIFTY",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 528]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/sentiment/vix",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "08b448a8-1f7b-4c74-969b-7587081d6f47",
+      "name": "03 VIX",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 608]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/sentiment/pcr",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "b4338b18-6006-4a2e-b95e-f48c5137a095",
+      "name": "04 PCR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 688]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/sentiment/overall",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "023e1998-6b5d-45b1-93e6-d2427b7454a6",
+      "name": "05 Sentiment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 768]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/fii-dii/latest",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "bf34bae3-ff8e-41db-bbb9-661c02a21f04",
+      "name": "06 FII DII",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 848]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/nse/fo-ban",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "0fbac332-2974-4439-b2a0-526bf12ef6b5",
+      "name": "07 FO Ban",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 928]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/news/feed?limit=15",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "83074f18-b387-4523-a8ac-1292c49ed903",
+      "name": "11 News Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1008]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/news/trending",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "69cb93da-085b-48f1-b0c9-1dd6bf429b85",
+      "name": "12 Trending",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1088]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/watchlists/2/quotes",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "3b549e2d-060f-45d0-b0d4-a649a5f70a4f",
+      "name": "14 Watchlist",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1168]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/nse/block-deals",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "node_15",
+      "name": "15 Block Deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1248]
+    },
+
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/nse/ban-history",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "node_17",
+      "name": "17 Ban History",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1408]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/nse/corporate-actions",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "node_18",
+      "name": "18 Corp Actions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1488]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/calendar/today",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "node_19",
+      "name": "19 Calendar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1568]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 10,
+        "options": {}
+      },
+      "id": "305d4489-3ea4-4bcf-aa33-513acd670583",
+      "name": "Merge A",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [640, 752]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/nse/announcements",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "node_20",
+      "name": "20 NSE Announcements",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1648]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/nse/flash-alerts/poll",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "node_21",
+      "name": "21 Flash Alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1728]
+    },
+    {
+      "parameters": {
+        "url": "http://100.100.175.107:8000/news/nse/live",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{ $('Get Auth Token').item.json.access_token }}" }] },
+        "options": {}
+      },
+      "id": "node_22",
+      "name": "22 NSE Live News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [352, 1808]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 4,
+        "options": {}
+      },
+      "id": "node_merge_b",
+      "name": "Merge B",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [640, 1408]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 3,
+        "options": {}
+      },
+      "id": "node_merge_c",
+      "name": "Merge C",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [640, 1728]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 3,
+        "options": {}
+      },
+      "id": "node_merge_final",
+      "name": "Merge Final",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [880, 1080]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://100.100.175.107:3000/api/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImYyZTE4NjcyLTkyMGItNGRlNC05MGMzLTVhNzlkM2JmM2IxOSIsImV4cCI6MTc5Nzk1ODc3NywianRpIjoiMjBhY2FhZDItODYxMS00NTNhLTliOGEtOGE5YTgwYTUzNWFiIiwiaWF0IjoxNzk1NTM5NTc3fQ.Dyb-4D9dkur5TENS6PNaUnYoWxgZaTakH7KBmK3rrto" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"model\": \"nvidia/nemotron-3.5-bolt-e4b\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are FastTrade AI. Using the data below, write a morning briefing for Telegram. Use emojis. Plain text only, no markdown, no HTML entities (use & not &amp;). Keep under 4000 characters. Use ONLY the actual numbers and text given in the data — never invent, guess, or use placeholder values like Symbol1, NewsTitle1, EarningsTitle1. If a field is null, undefined, empty array, or 0, skip that item or write None. If an entire section has no real data, skip the whole section.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Here is the live market data. Write the briefing now:\\n\\nINDICES\\nNIFTY: {{ $('01 NIFTY').item.json.ltp }}\\nBANKNIFTY: {{ $('02 BANKNIFTY').item.json.ltp }}\\n\\nVOLATILITY\\nVIX: {{ $('03 VIX').item.json.current }} ({{ $('03 VIX').item.json.change_percent }}% change) - {{ $('03 VIX').item.json.interpretation }}\\nRegime: {{ $('03 VIX').item.json.regime }}\\n\\nSENTIMENT\\nPCR: {{ $('04 PCR').item.json.pcr }} - {{ $('04 PCR').item.json.interpretation }}\\nPut OI: {{ $('04 PCR').item.json.put_oi }} | Call OI: {{ $('04 PCR').item.json.call_oi }}\\nOverall Score: {{ $('05 Sentiment').item.json.sentiment_score }}/100 - {{ $('05 Sentiment').item.json.sentiment }}\\n\\nFII/DII\\nFII Net: {{ $('06 FII DII').item.json.fii_net }} Cr ({{ $('06 FII DII').item.json.fii_direction }}, {{ $('06 FII DII').item.json.fii_streak_days }}-day streak)\\nDII Net: {{ $('06 FII DII').item.json.dii_net }} Cr ({{ $('06 FII DII').item.json.dii_direction }})\\nMTD FII: {{ $('06 FII DII').item.json.mtd_fii }} Cr | MTD DII: {{ $('06 FII DII').item.json.mtd_dii }} Cr\\nFII Idx Fut Net: {{ $('06 FII DII').item.json.fno.fii_idx_fut_net }} contracts\\n20D Avg FII: {{ $('06 FII DII').item.json.avg_fii_20d }} Cr | 20D Avg DII: {{ $('06 FII DII').item.json.avg_dii_20d }} Cr\\n\\nF&O BAN\\nBanned ({{ $('07 FO Ban').item.json.count }}): {{ $if($('07 FO Ban').item.json.count > 0, $('07 FO Ban').item.json.banned_symbols, 'None today') }}\\nNewly Entered: {{ $if($('17 Ban History').item.json.entered_today.length > 0, $('17 Ban History').item.json.entered_today, 'None') }}\\nNewly Exited: {{ $if($('17 Ban History').item.json.exited_today.length > 0, $('17 Ban History').item.json.exited_today, 'None') }}\\n\\nTRENDING\\n{{ $('12 Trending').item.json.topics[0].keyword }} | {{ $('12 Trending').item.json.topics[1].keyword }} | {{ $('12 Trending').item.json.topics[2].keyword }}\\n\\nTOP NEWS\\n{{ $if($('11 News Feed').item.json.news[0].title, $('11 News Feed').item.json.news[0].title, '') }}\\n{{ $if($('11 News Feed').item.json.news[1].title, $('11 News Feed').item.json.news[1].title, '') }}\\n{{ $if($('11 News Feed').item.json.news[2].title, $('11 News Feed').item.json.news[2].title, '') }}\\n{{ $if($('11 News Feed').item.json.news[3].title, $('11 News Feed').item.json.news[3].title, '') }}\\n{{ $if($('11 News Feed').item.json.news[4].title, $('11 News Feed').item.json.news[4].title, '') }}\\n\\nHOLDINGS ({{ $('14 Watchlist').item.json.quotes.length }} stocks)\\n{{ $('14 Watchlist').item.json.quotes.filter(q => q.ltp).map(q => q.symbol + ': ' + q.ltp + ' (' + q.change_pct + '%)').join('\\n') }}\\n\\nBLOCK/BULK DEALS ({{ $('15 Block Deals').item.json.total }} total)\\n{{ $if($('15 Block Deals').item.json.block_deals.length > 0, $('15 Block Deals').item.json.block_deals[0].symbol + ' ' + $('15 Block Deals').item.json.block_deals[0].deal_type + ' ' + $('15 Block Deals').item.json.block_deals[0].quantity + ' @ ' + $('15 Block Deals').item.json.block_deals[0].price, 'No block deals today') }}\\n{{ $if($('15 Block Deals').item.json.bulk_deals.length > 0, $('15 Block Deals').item.json.bulk_deals[0].symbol + ' ' + $('15 Block Deals').item.json.bulk_deals[0].deal_type + ' ' + $('15 Block Deals').item.json.bulk_deals[0].quantity + ' @ ' + $('15 Block Deals').item.json.bulk_deals[0].price, 'No bulk deals today') }}\\n\\nCORPORATE ACTIONS THIS WEEK\\n{{ $('18 Corp Actions').item.json.actions.filter(a => a.symbol && a.symbol.length > 0 && a.type === 'corporate_action').slice(0,3).map(a => a.symbol + ' - ' + a.action_type + ' on ' + a.ex_date).join('\\n') || 'None' }}\\n\\nTODAY'S CALENDAR ({{ $('19 Calendar').item.json.count }} events)\\n{{ $if($('19 Calendar').item.json.count > 0 && $('19 Calendar').item.json.events[0].title, $('19 Calendar').item.json.events[0].title + ' (' + $('19 Calendar').item.json.events[0].impact + ' impact)', 'No high-impact events today') }}\\n{{ $if($('19 Calendar').item.json.count > 1 && $('19 Calendar').item.json.events[1].title, $('19 Calendar').item.json.events[1].title + ' (' + $('19 Calendar').item.json.events[1].impact + ' impact)', '') }}\\n{{ $if($('19 Calendar').item.json.count > 2 && $('19 Calendar').item.json.events[2].title, $('19 Calendar').item.json.events[2].title + ' (' + $('19 Calendar').item.json.events[2].impact + ' impact)', '') }}\\n\\nNSE ANNOUNCEMENTS ({{ $('20 NSE Announcements').item.json.count }} filings)\\n{{ $if($('20 NSE Announcements').item.json.count > 0, $('20 NSE Announcements').item.json.data[0].symbol + ': ' + $('20 NSE Announcements').item.json.data[0].headline, 'None') }}\\n{{ $if($('20 NSE Announcements').item.json.count > 1, $('20 NSE Announcements').item.json.data[1].symbol + ': ' + $('20 NSE Announcements').item.json.data[1].headline, '') }}\\n{{ $if($('20 NSE Announcements').item.json.count > 2, $('20 NSE Announcements').item.json.data[2].symbol + ': ' + $('20 NSE Announcements').item.json.data[2].headline, '') }}\\n\\nFLASH ALERTS ({{ $('21 Flash Alerts').item.json.count }} high/medium impact)\\n{{ $if($('21 Flash Alerts').item.json.count > 0, $('21 Flash Alerts').item.json.alerts[0].symbol + ' [' + $('21 Flash Alerts').item.json.alerts[0].impact + ']: ' + $('21 Flash Alerts').item.json.alerts[0].headline, 'None today') }}\\n{{ $if($('21 Flash Alerts').item.json.count > 1, $('21 Flash Alerts').item.json.alerts[1].symbol + ' [' + $('21 Flash Alerts').item.json.alerts[1].impact + ']: ' + $('21 Flash Alerts').item.json.alerts[1].headline, '') }}\\n\\nNSE LIVE FILINGS ({{ $('22 NSE Live News').item.json.count }} items)\\n{{ $if($('22 NSE Live News').item.json.count > 0, $('22 NSE Live News').item.json.data[0].symbol + ': ' + $('22 NSE Live News').item.json.data[0].headline, 'None') }}\\n{{ $if($('22 NSE Live News').item.json.count > 1, $('22 NSE Live News').item.json.data[1].symbol + ': ' + $('22 NSE Live News').item.json.data[1].headline, '') }}\\n\\nFormat as:\\n1. Good Morning - FastTrade Briefing 9:15 AM\\n2. Indices\\n3. Market Mood (VIX + PCR + Sentiment)\\n4. FII/DII Flows (include futures positioning and 20D avg)\\n5. F&O Ban (include newly entered/exited, skip if all None)\\n6. Block/Bulk Deals (skip if no deals today)\\n7. Corporate Actions\\n8. NSE Filings & Flash Alerts (combine announcements + flash alerts + live filings, top 4 most impactful)\\n9. Today's Calendar Events\\n10. Trending Topics\\n11. Key News (5 headlines from RSS feed)\\n12. My Holdings\\n13. AI Outlook (3 lines)\"\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "59d2fabd-8e32-4aea-bceb-e8e1b6232503",
+      "name": "OpenWebUI AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 1080]
+    },
+    {
+      "parameters": {
+        "chatId": "8179394437",
+        "text": "={{ $json.choices[0].message.content }}",
+        "additionalFields": { "parse_mode": "HTML" }
+      },
+      "id": "60109613-5060-4fcf-9329-4dc678176163",
+      "name": "Send to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1360, 1080],
+      "webhookId": "e467161d-93ee-443e-b75f-249709615d8d",
+      "credentials": {
+        "telegramApi": {
+          "id": "irBsghsJnpSOZX2A",
+          "name": "Telegram account 2"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule 9:15 AM IST": {
+      "main": [[{ "node": "Get Auth Token", "type": "main", "index": 0 }]]
+    },
+    "Get Auth Token": {
+      "main": [[
+        { "node": "01 NIFTY",       "type": "main", "index": 0 },
+        { "node": "02 BANKNIFTY",   "type": "main", "index": 0 },
+        { "node": "03 VIX",         "type": "main", "index": 0 },
+        { "node": "04 PCR",         "type": "main", "index": 0 },
+        { "node": "05 Sentiment",   "type": "main", "index": 0 },
+        { "node": "06 FII DII",     "type": "main", "index": 0 },
+        { "node": "07 FO Ban",      "type": "main", "index": 0 },
+        { "node": "11 News Feed",   "type": "main", "index": 0 },
+        { "node": "12 Trending",    "type": "main", "index": 0 },
+        { "node": "14 Watchlist",   "type": "main", "index": 0 },
+        { "node": "15 Block Deals", "type": "main", "index": 0 },
+        { "node": "17 Ban History", "type": "main", "index": 0 },
+        { "node": "18 Corp Actions","type": "main", "index": 0 },
+        { "node": "19 Calendar",    "type": "main", "index": 0 },
+        { "node": "20 NSE Announcements", "type": "main", "index": 0 },
+        { "node": "21 Flash Alerts",  "type": "main", "index": 0 },
+        { "node": "22 NSE Live News", "type": "main", "index": 0 }
+      ]]
+    },
+    "01 NIFTY":     { "main": [[{ "node": "Merge A", "type": "main", "index": 0 }]] },
+    "02 BANKNIFTY": { "main": [[{ "node": "Merge A", "type": "main", "index": 1 }]] },
+    "03 VIX":       { "main": [[{ "node": "Merge A", "type": "main", "index": 2 }]] },
+    "04 PCR":       { "main": [[{ "node": "Merge A", "type": "main", "index": 3 }]] },
+    "05 Sentiment": { "main": [[{ "node": "Merge A", "type": "main", "index": 4 }]] },
+    "06 FII DII":   { "main": [[{ "node": "Merge A", "type": "main", "index": 5 }]] },
+    "07 FO Ban":    { "main": [[{ "node": "Merge A", "type": "main", "index": 6 }]] },
+    "11 News Feed": { "main": [[{ "node": "Merge A", "type": "main", "index": 7 }]] },
+    "12 Trending":  { "main": [[{ "node": "Merge A", "type": "main", "index": 8 }]] },
+    "14 Watchlist": { "main": [[{ "node": "Merge A", "type": "main", "index": 9 }]] },
+    "15 Block Deals": { "main": [[{ "node": "Merge B", "type": "main", "index": 0 }]] },
+    "17 Ban History": { "main": [[{ "node": "Merge B", "type": "main", "index": 1 }]] },
+    "18 Corp Actions":{ "main": [[{ "node": "Merge B", "type": "main", "index": 2 }]] },
+    "19 Calendar":    { "main": [[{ "node": "Merge B", "type": "main", "index": 3 }]] },
+    "20 NSE Announcements": { "main": [[{ "node": "Merge C", "type": "main", "index": 0 }]] },
+    "21 Flash Alerts":  { "main": [[{ "node": "Merge C", "type": "main", "index": 1 }]] },
+    "22 NSE Live News": { "main": [[{ "node": "Merge C", "type": "main", "index": 2 }]] },
+    "Merge A": { "main": [[{ "node": "Merge Final", "type": "main", "index": 0 }]] },
+    "Merge B": { "main": [[{ "node": "Merge Final", "type": "main", "index": 1 }]] },
+    "Merge C": { "main": [[{ "node": "Merge Final", "type": "main", "index": 2 }]] },
+    "Merge Final": { "main": [[{ "node": "OpenWebUI AI", "type": "main", "index": 0 }]] },
+    "OpenWebUI AI": { "main": [[{ "node": "Send to Telegram", "type": "main", "index": 0 }]] }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "b92ecbac-37c4-4fdf-81ca-052de0457741",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e3f4f815a92ae53fa15e6ba7cf247f0a613355e91d49fd3b4e71f6a79cc1750e"
+  },
+  "nodeGroups": [],
+  "id": "5gAqmKUKS9TNqFhw",
+  "tags": []
+}
