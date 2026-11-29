@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Menu, Power, LogOut, Sun, Moon, ExternalLink, ChevronDown, User } from 'lucide-react';
+import { Menu, Power, LogOut, Sun, Moon, ExternalLink, ChevronDown, User, Wifi, WifiOff, RefreshCw } from 'lucide-react';
 import { useTradeStore } from '../lib/store';
-import { systemAPI, settingsAPI, authAPI, authTokenStore } from '../lib/api';
+import { systemAPI, settingsAPI, authAPI, authTokenStore, instrumentsAPI } from '../lib/api';
 import { NotificationBell } from './NotificationBell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -57,6 +57,10 @@ const Header: React.FC<HeaderProps> = ({ onToggleSidebar, systemEnabled, onSyste
   const [executionMode, setExecutionMode] = useState('PAPER_TRADING');
   const [activeBroker, setActiveBroker] = useState('ZERODHA');
   const [supportedBrokers, setSupportedBrokers] = useState<string[]>(['ZERODHA', 'INDMONEY']);
+  const [connectionStatus, setConnectionStatus] = useState<'connected' | 'disconnected' | 'checking'>('checking');
+  const [refreshingToken, setRefreshingToken] = useState(false);
+  const [instrumentsCount, setInstrumentsCount] = useState<number | null>(null);
+  const [refreshingInstruments, setRefreshingInstruments] = useState(false);
 
   useEffect(() => {
     loadHeaderSettings();
@@ -76,15 +80,66 @@ const Header: React.FC<HeaderProps> = ({ onToggleSidebar, systemEnabled, onSyste
       const brokerData = brokerRes.data || brokerRes;
       setActiveBroker(brokerData.active_broker || 'ZERODHA');
       setSupportedBrokers(brokerData.supported_brokers || ['ZERODHA', 'INDMONEY']);
+      // Check connection status
+      checkConnectionStatus(brokerData.active_broker || 'ZERODHA');
+    } catch {
+      setConnectionStatus('disconnected');
+    }
+  };
+
+  const checkConnectionStatus = async (broker: string) => {
+    setConnectionStatus('checking');
+    try {
+      if (broker === 'ZERODHA') {
+        const res = await settingsAPI.getZerodhaSessionStatus();
+        const data = res.data || res;
+        setConnectionStatus(data.logged_in ? 'connected' : 'disconnected');
+      } else if (broker === 'INDMONEY') {
+        const res = await settingsAPI.getINDMoneySessionStatus();
+        const data = res.data || res;
+        setConnectionStatus(data.active ? 'connected' : 'disconnected');
+        // Also check instruments status for INDMoney
+        checkInstrumentsStatus();
+      } else {
+        setConnectionStatus('disconnected');
+      }
+    } catch {
+      setConnectionStatus('disconnected');
+    }
+  };
+
+  const checkInstrumentsStatus = async () => {
+    try {
+      const res = await instrumentsAPI.getINDMoneyStatus();
+      const data = res.data || res;
+      setInstrumentsCount(data.total_symbols || 0);
+    } catch {
+      setInstrumentsCount(null);
+    }
+  };
+
+  const handleRefreshInstruments = async () => {
+    setRefreshingInstruments(true);
+    try {
+      await instrumentsAPI.refreshINDMoney();
+      await checkInstrumentsStatus();
     } catch {
       // silent
     }
+    setRefreshingInstruments(false);
+  };
+
+  const handleRefreshConnection = async () => {
+    setRefreshingToken(true);
+    await checkConnectionStatus(activeBroker);
+    setRefreshingToken(false);
   };
 
   const handleBrokerChange = async (broker: string) => {
     try {
       await settingsAPI.setActiveBroker(broker);
       setActiveBroker(broker);
+      checkConnectionStatus(broker);
       window.dispatchEvent(new Event('broker-settings-changed'));
     } catch {
       // silent
@@ -136,6 +191,58 @@ const Header: React.FC<HeaderProps> = ({ onToggleSidebar, systemEnabled, onSyste
             ))}
           </select>
         </div>
+
+        {/* Connection Status */}
+        <div className="flex items-center gap-1">
+          <button
+            onClick={handleRefreshConnection}
+            disabled={refreshingToken}
+            className={cn(
+              'flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors',
+              connectionStatus === 'connected' && 'bg-green-500/20 text-green-400',
+              connectionStatus === 'disconnected' && 'bg-red-500/20 text-red-400',
+              connectionStatus === 'checking' && 'bg-yellow-500/20 text-yellow-400'
+            )}
+            title={`${activeBroker} ${connectionStatus === 'connected' ? 'Connected' : connectionStatus === 'checking' ? 'Checking...' : 'Disconnected'} - Click to refresh`}
+          >
+            {connectionStatus === 'connected' ? (
+              <Wifi className="h-3 w-3" />
+            ) : connectionStatus === 'checking' || refreshingToken ? (
+              <RefreshCw className="h-3 w-3 animate-spin" />
+            ) : (
+              <WifiOff className="h-3 w-3" />
+            )}
+            <span className="hidden sm:inline">
+              {connectionStatus === 'connected' ? 'Live' : connectionStatus === 'checking' ? '...' : 'Offline'}
+            </span>
+          </button>
+        </div>
+
+        {/* Instruments Status (INDMoney only) */}
+        {activeBroker === 'INDMONEY' && (
+          <div className="flex items-center gap-1">
+            <button
+              onClick={handleRefreshInstruments}
+              disabled={refreshingInstruments}
+              className={cn(
+                'flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors',
+                instrumentsCount && instrumentsCount > 0
+                  ? 'bg-blue-500/20 text-blue-400 hover:bg-blue-500/30'
+                  : 'bg-orange-500/20 text-orange-400 hover:bg-orange-500/30'
+              )}
+              title={`${instrumentsCount || 0} contracts loaded - Click to refresh`}
+            >
+              {refreshingInstruments ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              <span className="hidden sm:inline">
+                {instrumentsCount ? `${(instrumentsCount / 1000).toFixed(0)}K` : '0'}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Trading mode badge */}
         <Badge variant={getModeVariant(executionMode)} className="hidden sm:flex">

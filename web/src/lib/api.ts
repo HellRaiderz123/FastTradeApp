@@ -852,3 +852,12 @@ export const candleBackfillAPI = {
     days?: number;
   }) => api.post('/condition-scanner/backfill-candles', null, { params }),
 };
+
+// Instruments APIs
+export const instrumentsAPI = {
+  // INDMoney instruments
+  getINDMoneyStatus: () =>
+    api.get('/indmoney/instruments-status'),
+  refreshINDMoney: () =>
+    api.post('/indmoney/refresh-instruments'),
+};
