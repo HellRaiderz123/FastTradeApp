@@ -27,7 +27,7 @@ function getModeLabel(mode: string) {
   if (mode === 'LIVE') return 'Live';
   if (mode === 'DRY_RUN') return 'Dry Run';
   if (mode === 'PAPER_TRADING') return 'Paper';
-  // legacy aliases
+  // legacy aliases hello
   if (mode === 'ZERODHA_LIVE') return 'Live';
   if (mode === 'ZERODHA_DRY_RUN') return 'Dry Run';
   return 'Paper';
