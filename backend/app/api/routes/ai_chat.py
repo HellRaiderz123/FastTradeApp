@@ -18,6 +18,7 @@ from app.db.models_finance import (
     FinanceTransaction, Budget, SavingsGoal, BillReminder, RecurringTransaction
 )
 from app.db.models_trade_costs import TradeCost
+from app.db.models_wealth import WealthAsset, MFFolio, WealthSnapshot, WealthTransaction
 from app.db import finance_repo
 from app.api.schemas.finance import (
     BudgetCreate, SavingsGoalCreate, BillReminderCreate, FinanceTransactionCreate
@@ -586,37 +587,44 @@ def _build_context(db: Session) -> str:
     except Exception:
         pass
 
-    # ── 6. FINANCE ────────────────────────────────────────────────
+    # ── 6. FINANCE (ALL-TIME) ─────────────────────────────────────
     try:
-        cutoff30 = now - timedelta(days=30)
         txns = (
             db.query(FinanceTransaction)
-            .filter(FinanceTransaction.tran_date >= cutoff30.date())
             .order_by(FinanceTransaction.tran_date.desc())
-            .limit(100).all()
+            .limit(500).all()
         )
         if txns:
             total_debit = sum(t.debit or 0 for t in txns)
             total_credit = sum(t.credit or 0 for t in txns)
             by_cat = defaultdict(float)
+            by_month: dict = defaultdict(lambda: {"debit": 0.0, "credit": 0.0})
             for t in txns:
                 by_cat[t.category or "Uncategorized"] += t.debit or 0
+                month_key = str(t.tran_date)[:7] if t.tran_date else "Unknown"
+                by_month[month_key]["debit"] += t.debit or 0
+                by_month[month_key]["credit"] += t.credit or 0
             lines = [
-                f"FINANCE LAST 30 DAYS ({len(txns)} transactions | "
+                f"FINANCE ALL-TIME ({len(txns)} transactions | "
                 f"Total Spent: {_fmt(total_debit)} | Total Received: {_fmt(total_credit)}):"
             ]
             lines.append("  Spending by category:")
-            for cat, amt in sorted(by_cat.items(), key=lambda x: x[1], reverse=True)[:8]:
+            for cat, amt in sorted(by_cat.items(), key=lambda x: x[1], reverse=True)[:15]:
                 lines.append(f"    • {cat}: {_fmt(amt)}")
+            lines.append("  Monthly summary (last 6 months):")
+            for month, vals in sorted(by_month.items(), reverse=True)[:6]:
+                lines.append(f"    • {month}: Spent {_fmt(vals['debit'])} | Received {_fmt(vals['credit'])}")
             sections.append("\n".join(lines))
 
         # Budgets
         budgets = db.query(Budget).all()
         if budgets:
+            cutoff_month = now - timedelta(days=30)
+            month_txns = [t for t in txns if t.tran_date and t.tran_date >= cutoff_month.date()] if txns else []
             lines = [f"BUDGETS ({len(budgets)}):"]
             for b in budgets:
                 spent = sum(
-                    t.debit or 0 for t in txns
+                    t.debit or 0 for t in month_txns
                     if (t.category or "").lower() == b.category.lower()
                 )
                 pct = round(spent / b.monthly_limit * 100, 1) if b.monthly_limit else 0
@@ -646,6 +654,111 @@ def _build_context(db: Session) -> str:
     except Exception:
         pass
 
+    # ── 7. WEALTH / NET WORTH ─────────────────────────────────────
+    try:
+        wealth_assets = db.query(WealthAsset).filter_by(is_active=True).all()
+        mf_folios = db.query(MFFolio).order_by(MFFolio.current_value.desc()).all()
+        wealth_txns = (
+            db.query(WealthTransaction)
+            .order_by(WealthTransaction.txn_date.desc())
+            .limit(200).all()
+        )
+        snapshots = (
+            db.query(WealthSnapshot)
+            .order_by(WealthSnapshot.snapshot_date.desc())
+            .limit(12).all()
+        )
+
+        if wealth_assets or mf_folios:
+            from collections import defaultdict as _dd
+            breakdown: dict = _dd(lambda: {"current": 0.0, "invested": 0.0})
+            for a in wealth_assets:
+                key = a.asset_type or "OTHER"
+                breakdown[key]["current"] += a.current_value or 0
+                breakdown[key]["invested"] += a.invested_amount or 0
+            for f in mf_folios:
+                breakdown["MF"]["current"] += f.current_value or 0
+                breakdown["MF"]["invested"] += f.invested_amount or 0
+
+            total_current = sum(v["current"] for v in breakdown.values())
+            total_invested = sum(v["invested"] for v in breakdown.values())
+            total_gain = total_current - total_invested
+            gain_pct = round(total_gain / total_invested * 100, 2) if total_invested else 0
+
+            lines = [
+                f"WEALTH / NET WORTH SUMMARY:",
+                f"  Total Current Value: {_fmt(total_current)}",
+                f"  Total Invested: {_fmt(total_invested)}",
+                f"  Total Gain: {_fmt(total_gain)} ({gain_pct}%)",
+                "",
+                "  Asset Breakdown:",
+            ]
+            for atype, vals in sorted(breakdown.items(), key=lambda x: x[1]["current"], reverse=True):
+                gain = vals["current"] - vals["invested"]
+                gpct = round(gain / vals["invested"] * 100, 1) if vals["invested"] else 0
+                alloc = round(vals["current"] / total_current * 100, 1) if total_current else 0
+                lines.append(
+                    f"    • {atype}: Current {_fmt(vals['current'])} | Invested {_fmt(vals['invested'])} "
+                    f"| Gain {_fmt(gain)} ({gpct}%) | Alloc {alloc}%"
+                )
+            sections.append("\n".join(lines))
+
+        if wealth_assets:
+            lines = [f"WEALTH ASSETS ({len(wealth_assets)} assets):"]
+            for a in wealth_assets:
+                gain = (a.current_value or 0) - (a.invested_amount or 0)
+                gpct = round(gain / a.invested_amount * 100, 1) if a.invested_amount else 0
+                extra = ""
+                if a.interest_rate:
+                    extra += f" | Rate: {a.interest_rate}%"
+                if a.maturity_date:
+                    extra += f" | Matures: {a.maturity_date}"
+                lines.append(
+                    f"  • [{a.asset_type}] {a.name} | Institution: {a.institution or '-'} "
+                    f"| Invested: {_fmt(a.invested_amount)} | Current: {_fmt(a.current_value)} "
+                    f"| Gain: {_fmt(gain)} ({gpct}%){extra}"
+                )
+            sections.append("\n".join(lines))
+
+        if mf_folios:
+            total_mf_invested = sum(f.invested_amount or 0 for f in mf_folios)
+            total_mf_current = sum(f.current_value or 0 for f in mf_folios)
+            lines = [
+                f"MUTUAL FUND FOLIOS ({len(mf_folios)} schemes | "
+                f"Invested: {_fmt(total_mf_invested)} | Current: {_fmt(total_mf_current)}):"
+            ]
+            for f in mf_folios:
+                gain = (f.current_value or 0) - (f.invested_amount or 0)
+                gpct = round(gain / f.invested_amount * 100, 1) if f.invested_amount else 0
+                xirr_str = f" | XIRR: {f.xirr:.1f}%" if f.xirr else ""
+                lines.append(
+                    f"  • {f.scheme_name} [{f.category or '-'}] | AMC: {f.amc or '-'} "
+                    f"| Units: {f.units:.3f} | Avg NAV: {_fmt(f.avg_nav)} | Current NAV: {_fmt(f.current_nav)} "
+                    f"| Invested: {_fmt(f.invested_amount)} | Current: {_fmt(f.current_value)} "
+                    f"| Gain: {_fmt(gain)} ({gpct}%){xirr_str}"
+                )
+            sections.append("\n".join(lines))
+
+        if wealth_txns:
+            lines = [f"WEALTH TRANSACTIONS (last {len(wealth_txns)}):"]
+            for t in wealth_txns[:30]:
+                units_str = f" | Units: {t.units:.3f}" if t.units else ""
+                nav_str = f" | NAV/Price: {_fmt(t.nav_or_price)}" if t.nav_or_price else ""
+                lines.append(
+                    f"  • {t.txn_date} | [{t.asset_type}] {t.asset_name} "
+                    f"| {t.txn_type} | Amount: {_fmt(t.amount)}{units_str}{nav_str}"
+                )
+            sections.append("\n".join(lines))
+
+        if snapshots:
+            lines = ["NET WORTH HISTORY (monthly snapshots):"]
+            for s in reversed(snapshots):
+                lines.append(f"  • {s.snapshot_date}: {_fmt(s.total_value)} (Invested: {_fmt(s.invested_amount)})")
+            sections.append("\n".join(lines))
+
+    except Exception:
+        pass
+
     return "\n\n".join(sections)
 
 
@@ -659,7 +772,8 @@ DATA YOU CAN SEE:
 - Trade costs and brokerage charges
 - Market news feeds with sentiment tags
 - NSE corporate announcements, dividends, board meetings, insider trading (live)
-- Personal finance: transactions, budgets, savings goals, bills
+- Personal finance: ALL transactions (full history), budgets, savings goals, bills
+- Wealth / Net Worth: assets (equity, PPF, EPF, FD, NPS, gold, real estate, crypto, US stocks), mutual fund folios with NAV and XIRR, wealth transactions, net worth snapshots
 
 ACTIONS YOU MUST TAKE via tools (never say you cannot do these):
 - Finance: create/update/delete budgets, savings goals, bill reminders, transactions
@@ -669,6 +783,7 @@ ACTIONS YOU MUST TAKE via tools (never say you cannot do these):
 - Watchlist: create_watchlist, add/remove symbols, add_nse_news_to_watchlist, get_watchlist_gameplan
 - Analysis: get_strategy_metrics, get_recent_scanner_signals, get_trade_cost_summary
 - Journal: review_trade_journal, trade_autopsy
+- Wealth: get_wealth_summary, get_wealth_assets, get_mf_folios, get_wealth_transactions, add_wealth_asset, update_wealth_asset, add_wealth_transaction, get_sip_summary
 
 TRADE FLOW RULES:
 - For live trades: call place_trade with confirmed=false first to show preview, then confirmed=true after user confirms
@@ -1209,6 +1324,121 @@ TOOLS = [
                 "type": "object",
                 "properties": {},
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_wealth_summary",
+            "description": "Fetch the user's complete net worth summary across all asset classes: equity, mutual funds, PPF, EPF, FD, NPS, gold, real estate, crypto, US stocks. Use when user asks about net worth, total wealth, portfolio value, or overall financial health.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_wealth_assets",
+            "description": "List all individual wealth assets (PPF, FD, EPF, NPS, gold, real estate, crypto, US stocks) with invested amount, current value, gain, and maturity details.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "asset_type": {"type": "string", "description": "Optional filter: EQUITY, MF, PPF, EPF, FD, NPS, US_STOCKS, GOLD, REAL_ESTATE, CRYPTO, OTHER"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_mf_folios",
+            "description": "List all mutual fund folios with scheme name, AMC, units, NAV, invested amount, current value, gain, and XIRR. Use when user asks about mutual funds, SIP portfolio, or MF returns.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_sip_summary",
+            "description": "Get SIP summary: monthly SIP amount per scheme, total SIP invested, installment count, first and last SIP dates.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_wealth_transactions",
+            "description": "Fetch wealth investment transactions: SIP installments, FD deposits, PPF contributions, gold purchases, etc.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "asset_type": {"type": "string", "description": "Optional filter by asset type: MF, PPF, FD, EQUITY, GOLD, etc."},
+                    "limit": {"type": "integer", "description": "Max records to return. Default 50."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_wealth_asset",
+            "description": "Add a new wealth asset (PPF, FD, EPF, NPS, gold, real estate, crypto, US stocks). Use when user wants to track a new investment.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "asset_type": {"type": "string", "description": "Asset type: EQUITY, MF, PPF, EPF, FD, NPS, US_STOCKS, GOLD, REAL_ESTATE, CRYPTO, OTHER"},
+                    "name": {"type": "string", "description": "Asset name e.g. SBI PPF, HDFC FD, Sovereign Gold Bond"},
+                    "institution": {"type": "string", "description": "Institution name e.g. SBI, HDFC, Zerodha"},
+                    "invested_amount": {"type": "number", "description": "Total amount invested in INR"},
+                    "current_value": {"type": "number", "description": "Current market value in INR"},
+                    "interest_rate": {"type": "number", "description": "Annual interest rate % (for PPF/FD/EPF)"},
+                    "maturity_date": {"type": "string", "description": "Maturity date in YYYY-MM-DD format (for FD)"},
+                    "units": {"type": "number", "description": "Units held (for gold in grams, NPS units)"},
+                    "notes": {"type": "string", "description": "Optional notes"},
+                },
+                "required": ["asset_type", "name", "invested_amount", "current_value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_wealth_asset",
+            "description": "Update the current value or details of an existing wealth asset. Use when user reports a new valuation for PPF, FD, gold, etc.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Asset name to update (partial match)"},
+                    "current_value": {"type": "number", "description": "New current value in INR"},
+                    "invested_amount": {"type": "number", "description": "Updated invested amount in INR"},
+                    "interest_rate": {"type": "number", "description": "Updated interest rate %"},
+                    "units": {"type": "number", "description": "Updated units"},
+                    "notes": {"type": "string", "description": "Updated notes"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_wealth_transaction",
+            "description": "Record a wealth investment transaction: SIP installment, FD deposit, PPF contribution, gold purchase, etc.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "asset_type": {"type": "string", "description": "Asset type: MF, PPF, FD, EQUITY, GOLD, NPS, CRYPTO, US_STOCKS, OTHER"},
+                    "asset_name": {"type": "string", "description": "Name of the asset/scheme"},
+                    "txn_date": {"type": "string", "description": "Transaction date in YYYY-MM-DD format"},
+                    "txn_type": {"type": "string", "description": "Transaction type: BUY, SELL, SIP, DEPOSIT, WITHDRAWAL, INTEREST"},
+                    "amount": {"type": "number", "description": "Transaction amount in INR"},
+                    "units": {"type": "number", "description": "Units transacted (for MF/gold)"},
+                    "nav_or_price": {"type": "number", "description": "NAV or price per unit"},
+                    "notes": {"type": "string", "description": "Optional notes"},
+                },
+                "required": ["asset_type", "asset_name", "txn_date", "txn_type", "amount"],
             },
         },
     },
@@ -2650,6 +2880,202 @@ def _execute_tool(name: str, args: dict, db: Session, auth_token: str | None = N
                     f"All {len(skipped)} symbol(s) were already in '{watchlist.name}'."
                 ),
             }
+
+        elif name == "get_wealth_summary":
+            try:
+                from app.api.routes.wealth import _build_summary
+                summary = _build_summary(db)
+                return {"success": True, **summary}
+            except Exception as e:
+                return {"success": False, "error": f"Wealth summary failed: {e}"}
+
+        elif name == "get_wealth_assets":
+            try:
+                asset_type_filter = str(args.get("asset_type") or "").strip().upper()
+                query = db.query(WealthAsset).filter_by(is_active=True)
+                if asset_type_filter:
+                    query = query.filter(WealthAsset.asset_type == asset_type_filter)
+                assets = query.order_by(WealthAsset.asset_type).all()
+                return {
+                    "success": True,
+                    "count": len(assets),
+                    "assets": [
+                        {
+                            "id": a.id,
+                            "asset_type": a.asset_type,
+                            "name": a.name,
+                            "institution": a.institution,
+                            "invested_amount": a.invested_amount,
+                            "current_value": a.current_value,
+                            "gain": round((a.current_value or 0) - (a.invested_amount or 0), 2),
+                            "gain_pct": round(((a.current_value or 0) - (a.invested_amount or 0)) / a.invested_amount * 100, 2) if a.invested_amount else 0,
+                            "interest_rate": a.interest_rate,
+                            "maturity_date": a.maturity_date.isoformat() if a.maturity_date else None,
+                            "units": a.units,
+                            "notes": a.notes,
+                            "last_updated": a.last_updated.isoformat() if a.last_updated else None,
+                        }
+                        for a in assets
+                    ],
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Wealth assets fetch failed: {e}"}
+
+        elif name == "get_mf_folios":
+            try:
+                folios = db.query(MFFolio).order_by(MFFolio.current_value.desc()).all()
+                total_invested = sum(f.invested_amount or 0 for f in folios)
+                total_current = sum(f.current_value or 0 for f in folios)
+                return {
+                    "success": True,
+                    "count": len(folios),
+                    "total_invested": round(total_invested, 2),
+                    "total_current_value": round(total_current, 2),
+                    "total_gain": round(total_current - total_invested, 2),
+                    "folios": [
+                        {
+                            "scheme_name": f.scheme_name,
+                            "amc": f.amc,
+                            "category": f.category,
+                            "units": f.units,
+                            "avg_nav": f.avg_nav,
+                            "current_nav": f.current_nav,
+                            "invested_amount": f.invested_amount,
+                            "current_value": f.current_value,
+                            "gain": round((f.current_value or 0) - (f.invested_amount or 0), 2),
+                            "gain_pct": round(((f.current_value or 0) - (f.invested_amount or 0)) / f.invested_amount * 100, 2) if f.invested_amount else 0,
+                            "xirr": f.xirr,
+                            "nav_date": f.nav_date.isoformat() if f.nav_date else None,
+                        }
+                        for f in folios
+                    ],
+                }
+            except Exception as e:
+                return {"success": False, "error": f"MF folios fetch failed: {e}"}
+
+        elif name == "get_sip_summary":
+            try:
+                from app.api.routes.wealth import get_sip_summary as _get_sip
+                result = _get_sip(db)
+                return {"success": True, **result}
+            except Exception as e:
+                return {"success": False, "error": f"SIP summary failed: {e}"}
+
+        elif name == "get_wealth_transactions":
+            try:
+                limit = max(1, min(int(args.get("limit", 50)), 500))
+                asset_type_filter = str(args.get("asset_type") or "").strip().upper()
+                query = db.query(WealthTransaction).order_by(WealthTransaction.txn_date.desc())
+                if asset_type_filter:
+                    query = query.filter(WealthTransaction.asset_type == asset_type_filter)
+                txns = query.limit(limit).all()
+                return {
+                    "success": True,
+                    "count": len(txns),
+                    "transactions": [
+                        {
+                            "id": t.id,
+                            "asset_type": t.asset_type,
+                            "asset_name": t.asset_name,
+                            "txn_date": t.txn_date.isoformat(),
+                            "txn_type": t.txn_type,
+                            "amount": t.amount,
+                            "units": t.units,
+                            "nav_or_price": t.nav_or_price,
+                            "notes": t.notes,
+                        }
+                        for t in txns
+                    ],
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Wealth transactions fetch failed: {e}"}
+
+        elif name == "add_wealth_asset":
+            try:
+                from datetime import date as _date
+                maturity_date = args.get("maturity_date")
+                if maturity_date and isinstance(maturity_date, str):
+                    maturity_date = _date.fromisoformat(maturity_date)
+                asset = WealthAsset(
+                    asset_type=args["asset_type"].upper(),
+                    name=args["name"],
+                    institution=args.get("institution"),
+                    invested_amount=float(args["invested_amount"]),
+                    current_value=float(args["current_value"]),
+                    interest_rate=args.get("interest_rate"),
+                    maturity_date=maturity_date,
+                    units=args.get("units"),
+                    notes=args.get("notes"),
+                )
+                db.add(asset)
+                db.commit()
+                db.refresh(asset)
+                return {
+                    "success": True,
+                    "action": "added_wealth_asset",
+                    "id": asset.id,
+                    "name": asset.name,
+                    "asset_type": asset.asset_type,
+                    "invested_amount": asset.invested_amount,
+                    "current_value": asset.current_value,
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Add wealth asset failed: {e}"}
+
+        elif name == "update_wealth_asset":
+            try:
+                asset = db.query(WealthAsset).filter(
+                    WealthAsset.name.ilike(f"%{args['name']}%"),
+                    WealthAsset.is_active == True,
+                ).first()
+                if not asset:
+                    return {"success": False, "error": f"No active asset matching '{args['name']}'"}
+                for field in ("current_value", "invested_amount", "interest_rate", "units", "notes"):
+                    if args.get(field) is not None:
+                        setattr(asset, field, args[field])
+                from datetime import datetime as _dt
+                asset.last_updated = _dt.utcnow()
+                db.commit()
+                return {
+                    "success": True,
+                    "action": "updated_wealth_asset",
+                    "name": asset.name,
+                    "current_value": asset.current_value,
+                    "invested_amount": asset.invested_amount,
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Update wealth asset failed: {e}"}
+
+        elif name == "add_wealth_transaction":
+            try:
+                from datetime import date as _date
+                txn_date = args["txn_date"]
+                if isinstance(txn_date, str):
+                    txn_date = _date.fromisoformat(txn_date)
+                txn = WealthTransaction(
+                    asset_type=args["asset_type"].upper(),
+                    asset_name=args["asset_name"],
+                    txn_date=txn_date,
+                    txn_type=args["txn_type"].upper(),
+                    amount=float(args["amount"]),
+                    units=args.get("units"),
+                    nav_or_price=args.get("nav_or_price"),
+                    notes=args.get("notes"),
+                )
+                db.add(txn)
+                db.commit()
+                db.refresh(txn)
+                return {
+                    "success": True,
+                    "action": "added_wealth_transaction",
+                    "id": txn.id,
+                    "asset_name": txn.asset_name,
+                    "txn_type": txn.txn_type,
+                    "amount": txn.amount,
+                    "txn_date": str(txn.txn_date),
+                }
+            except Exception as e:
+                return {"success": False, "error": f"Add wealth transaction failed: {e}"}
 
         elif name == "get_nse_actions":
             symbol = str(args.get("symbol") or "").strip().upper()

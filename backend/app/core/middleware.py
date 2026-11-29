@@ -58,7 +58,7 @@ def setup_cors_middleware(app: "FastAPI") -> None:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allowed_origins,
-        allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$|https://fast-trade[a-z0-9-]*\.vercel\.app",
+        allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$|https://fast-trade[a-z0-9-]*\.vercel\.app|chrome-extension://[a-z]+",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

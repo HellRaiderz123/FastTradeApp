@@ -90,6 +90,7 @@ def register_all_routers(app: "FastAPI") -> None:
         nse_data as nse_data_routes,
         filing_analysis as filing_analysis_routes,
         learning as learning_routes,
+        telegram_bot as telegram_bot_routes,
     )
     from app.api.routes.wealth import router as wealth_router
     if _ml_enabled:
@@ -185,5 +186,8 @@ def register_all_routers(app: "FastAPI") -> None:
 
     # ─── Alexa (uses its own auth) ────────────────────────────────────────────
     app.include_router(alexa.router)
+
+    # ─── Telegram Bot (uses secret-token auth, no JWT) ───────────────────────
+    app.include_router(telegram_bot_routes.router)
 
     logger.info("✅ All routers registered (including Phase 5 features + Quant APIs)")

@@ -1,0 +1,176 @@
+{
+  "name": "FastTrade Telegram AI Chat",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "id": "1",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-cred",
+          "name": "FastTrade Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "allowed-chat",
+              "leftValue": "={{ $json.message.chat.id.toString() }}",
+              "rightValue": "8179394437",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "2",
+      "name": "Allowed Chat ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://100.100.175.107:8000/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ username: $vars.FASTTRADE_USERNAME, password: $vars.FASTTRADE_PASSWORD }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "3",
+      "name": "Get JWT Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://100.100.175.107:8000/ai-chat/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $('Get JWT Token').item.json.access_token }}" },
+            { "name": "x-user-id", "value": "={{ $('Telegram Trigger').item.json.message.chat.id.toString() }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ message: $('Telegram Trigger').item.json.message.text, history: [], voice_mode: false }) }}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "4",
+      "name": "Call FastTrade AI Chat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 220]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ $json.answer.replace(/[*_`\\[\\]#]/g, '') }}",
+        "additionalFields": {}
+      },
+      "id": "5",
+      "name": "Send AI Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1120, 220],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-cred",
+          "name": "FastTrade Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "You are not authorised to use this bot.",
+        "additionalFields": {}
+      },
+      "id": "6",
+      "name": "Send Unauthorised",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [680, 420],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-cred",
+          "name": "FastTrade Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ 'AI error: ' + ($json.message || $json.error || 'Unknown error') }}",
+        "additionalFields": {}
+      },
+      "id": "7",
+      "name": "Send Error",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1120, 380],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-cred",
+          "name": "FastTrade Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [{ "node": "Allowed Chat ID?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Allowed Chat ID?": {
+      "main": [
+        [{ "node": "Get JWT Token", "type": "main", "index": 0 }],
+        [{ "node": "Send Unauthorised", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get JWT Token": {
+      "main": [
+        [{ "node": "Call FastTrade AI Chat", "type": "main", "index": 0 }]
+      ]
+    },
+    "Call FastTrade AI Chat": {
+      "main": [
+        [{ "node": "Send AI Reply", "type": "main", "index": 0 }]
+      ],
+      "error": [
+        [{ "node": "Send Error", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["telegram", "ai", "fasttrade"]
+}
