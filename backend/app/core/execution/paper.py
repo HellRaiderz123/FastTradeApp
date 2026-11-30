@@ -41,35 +41,56 @@ class PaperExecutionAdapter(ExecutionAdapter):
         if broker == "INDMONEY":
             try:
                 from app.core.broker.indmoney.client import get_indmoney_client
+                from app.core.broker.indmoney.instruments import get_indmoney_instruments_resolver
+                
                 client = get_indmoney_client()
+                resolver = get_indmoney_instruments_resolver(client)
                 ticket = get_ticket(intent)
-                qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
+                lot_size = int(ticket.get("lot_size", 1))
+                lots = int(ticket.get("lots", 1))
+                qty = lot_size * lots
+                
                 basket = []
                 for leg in ticket.get("legs", []):
                     sym = leg.get("symbol", "")
-                    import re as _re
-                    m = _re.match(r'^[A-Z]+_([0-9]+)$', sym.strip().upper())
-                    sec_id = m.group(1) if m else sym
-                    leg_qty = qty * int(leg.get("lots_multiplier", 1) or 1)
+                    # Resolve symbol to security_id using instruments cache
+                    sec_id = resolver.resolve_security_id(sym)
+                    if not sec_id:
+                        # Fallback: try extracting from symbol if it contains security_id
+                        import re as _re
+                        m = _re.search(r'_(\d+)$', sym.strip())
+                        sec_id = m.group(1) if m else sym
+                    
+                    leg_multiplier = int(leg.get("lots_multiplier", 1) or 1)
+                    leg_qty = qty * leg_multiplier
+                    side = str(leg.get("side", "BUY")).upper()
+                    
                     basket.append({
                         "security_id": sec_id,
                         "exchange": "NSE",
                         "segment": "DERIVATIVE",
-                        "txn_type": str(leg.get("side", "BUY")).upper(),
+                        "txn_type": side,
                         "qty": leg_qty,
                         "order_type": "MARKET",
                         "product": "MARGIN",
                     })
-                resp = client.get_margin_basket(basket)
-                margin_val = (
-                    resp.get("total_margin")
-                    or resp.get("margin_required")
-                    or (resp.get("data") or {}).get("total_margin")
-                    or (resp.get("data") or {}).get("margin_required")
-                )
-                if margin_val and float(margin_val) > 0:
-                    return round(float(margin_val), 2)
-            except Exception:
+                
+                if basket:
+                    resp = client.get_margin_basket(basket)
+                    # Try multiple response formats
+                    margin_val = (
+                        resp.get("total_margin")
+                        or resp.get("margin_required")
+                        or resp.get("total")
+                        or (resp.get("data") or {}).get("total_margin")
+                        or (resp.get("data") or {}).get("margin_required")
+                        or (resp.get("data") or {}).get("total")
+                    )
+                    if margin_val and float(margin_val) > 0:
+                        return round(float(margin_val), 2)
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).debug("INDMoney margin API failed: %s", e)
                 pass
 
         # --- Zerodha: call basket margin API ---

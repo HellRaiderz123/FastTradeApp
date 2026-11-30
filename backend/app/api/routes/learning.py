@@ -123,6 +123,67 @@ def get_failure_patterns(
     return {"patterns": patterns, "count": len(patterns)}
 
 
+@router.post("/backfill-reflections")
+def backfill_reflections(db: Session = Depends(get_db)):
+    """Backfill reflections for all existing LOSS trades from execution_intents."""
+    from app.db.models import ExecutionIntent
+    from app.db.models_sl_reflection import SLReflection
+    from app.services.sl_reflection_engine import reflect_on_sl
+
+    # Find all CLOSED intents with negative PnL
+    existing_ids = {r.intent_id for r in db.query(SLReflection.intent_id).all()}
+    
+    losses = (
+        db.query(ExecutionIntent)
+        .filter(
+            ExecutionIntent.status == "CLOSED",
+            ExecutionIntent.pnl < 0,
+        )
+        .all()
+    )
+
+    created = 0
+    skipped = 0
+    errors = []
+
+    for intent in losses:
+        if intent.intent_id in existing_ids:
+            skipped += 1
+            continue
+        try:
+            exec_result = intent.execution_result or {}
+            context_json = {
+                "mode": exec_result.get("mode"),
+                "entry_credit": intent.entry_credit,
+                "margin_required": intent.margin_required,
+            }
+            
+            result = reflect_on_sl(
+                db,
+                intent_id=intent.intent_id,
+                symbol=intent.underlying or "UNKNOWN",
+                strategy=intent.strategy or "UNKNOWN",
+                pnl=float(intent.pnl or 0),
+                sl_time=intent.closed_at or intent.created_at,
+                signal_json={},
+                context_json=context_json,
+            )
+            if result:
+                created += 1
+            else:
+                skipped += 1
+        except Exception as e:
+            errors.append({"intent_id": intent.intent_id, "error": str(e)})
+
+    return {
+        "status": "completed",
+        "created": created,
+        "skipped": skipped,
+        "errors": errors[:10],
+        "total_losses_found": len(losses),
+    }
+
+
 @router.get("/diagnostics")
 def get_diagnostics(
     lookback_days: Optional[int] = Query(30, ge=1, le=365),

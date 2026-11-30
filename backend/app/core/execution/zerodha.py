@@ -54,7 +54,10 @@ class ZerodhaExecutionAdapter:
             return max(1, int(ticket_qty))
         if value <= 0:
             return max(1, int(ticket_qty))
-        if value <= 10 and ticket_qty > 1:
+        # If leg qty already equals ticket_qty, it's the total — don't multiply again.
+        # Only multiply when leg qty looks like a lot count (< ticket_qty), which
+        # happens for options where lot_size > 1 and qty stores lots not shares.
+        if value < ticket_qty and ticket_qty > 1:
             return value * ticket_qty
         return value
 

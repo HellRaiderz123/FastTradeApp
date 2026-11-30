@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -7,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.core.utils.time import now_ist
 from app.db.models_signal_outcome import SignalOutcome
+
+logger = logging.getLogger(__name__)
 
 
 def _safe_str(value: Any, default: str = "UNKNOWN") -> str:

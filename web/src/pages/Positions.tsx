@@ -1722,7 +1722,12 @@ const PositionCard: React.FC<PositionCardProps> = ({ trade, onClose, loading, sm
   const trailing = trade?.trailing_sl ?? trade?.trailing_sl_pct;
   const trailingSl = trailing !== null && trailing !== undefined ? Number(trailing) : null;
   const entryCredit = Number(trade?.entry_credit ?? trade?.entry_price ?? 0);
-  const marginRequired = Number(trade?.margin_required ?? 0);
+  const marginRequired = Number(trade?.margin_required ?? trade?.execution_result?.margin_required ?? 0);
+
+  // Calculate actual quantity: lot_size × lots
+  const lotSize = Number(trade?.ticket?.lot_size ?? 1);
+  const lots = Number(trade?.ticket?.lots ?? 1);
+  const totalQty = lotSize * lots;
 
   // Detect scanner equity BUY: single leg, side=BUY or action=BUY, entry_credit is negative (cost paid)
   const legs = trade?.ticket?.legs || [];
@@ -1766,8 +1771,10 @@ const PositionCard: React.FC<PositionCardProps> = ({ trade, onClose, loading, sm
 
   const isZerodhaMode = mode && String(mode).toUpperCase().includes('ZERODHA');
   const isPaperMode = mode && String(mode).toUpperCase().includes('PAPER');
-  const showMargin = marginRequired > 0;
-  const marginLabel = isPaperMode ? 'Estimated Margin' : 'Margin Blocked';
+  // Show margin if available; for spreads, also show estimated if margin is 0 but we have legs
+  const hasLegs = legs.length > 0;
+  const showMargin = marginRequired > 0 || (hasLegs && !isEquityBuy);
+  const marginLabel = isPaperMode ? 'Est. Margin' : 'Margin Blocked';
 
   // Placeholder: update TP/SL/trailing for position (replace with real API call)
   const handleEditSubmit = async (e: React.FormEvent) => {
@@ -1799,7 +1806,14 @@ const PositionCard: React.FC<PositionCardProps> = ({ trade, onClose, loading, sm
             <TrendingDown className="w-6 h-6 text-red-400" />
           )}
           <div>
-            <p className="font-semibold text-white">{trade.strategy}</p>
+            <p className="font-semibold text-white">
+              {trade.strategy}
+              {lots > 0 && (
+                <span className="ml-2 text-xs font-normal text-blue-400">
+                  ({lots} lot{lots > 1 ? 's' : ''} × {lotSize} = {totalQty} qty)
+                </span>
+              )}
+            </p>
             <div className="flex items-center gap-2 mt-1">
               <p className="text-xs text-slate-400">
                 {trade.underlying} • Opened: {openedAtLabel}
@@ -1849,7 +1863,12 @@ const PositionCard: React.FC<PositionCardProps> = ({ trade, onClose, loading, sm
         {showMargin && (
           <div>
             <p className="text-xs text-slate-400">{marginLabel}</p>
-            <p className="font-semibold text-amber-400">₹{marginRequired.toLocaleString()}</p>
+            <p className={`font-semibold ${marginRequired > 0 ? 'text-amber-400' : 'text-slate-500'}`}>
+              {marginRequired > 0 ? `₹${marginRequired.toLocaleString()}` : 'N/A'}
+            </p>
+            {marginRequired > 0 && totalQty > 0 && (
+              <p className="text-[10px] text-slate-500">₹{Math.round(marginRequired / totalQty)}/unit</p>
+            )}
           </div>
         )}
         <div>

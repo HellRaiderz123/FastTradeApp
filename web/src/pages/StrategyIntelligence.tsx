@@ -121,12 +121,14 @@ const StrategyIntelligence: React.FC = () => {
   const [patterns, setPatterns] = useState<Pattern[]>([]);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Reflection | null>(null);
   const [filterCause, setFilterCause] = useState('');
   const [reflecting, setReflecting] = useState<string | null>(null);
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const [rRes, pRes, dRes] = await Promise.all([
         api.get('/learning/reflections', { params: { limit: 100 } }),
@@ -136,8 +138,18 @@ const StrategyIntelligence: React.FC = () => {
       setReflections(rRes.data.data ?? []);
       setPatterns(pRes.data.patterns ?? []);
       setDiagnostics(dRes.data ?? null);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      const status = e?.response?.status;
+      if (status === 404) {
+        setError('Learning API not found. Ensure backend is running and /learning routes are registered.');
+      } else if (status === 401 || status === 403) {
+        setError('Authentication required. Please log in again.');
+      } else if (!e?.response) {
+        setError('Cannot connect to backend. Check if the API server is running.');
+      } else {
+        setError(`Failed to load data: ${e?.response?.data?.detail || e.message}`);
+      }
     } finally {
       setLoading(false);
     }
@@ -187,6 +199,20 @@ const StrategyIntelligence: React.FC = () => {
           Refresh
         </button>
       </div>
+
+      {/* Error Banner */}
+      {error && (
+        <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex items-start gap-3">
+          <AlertTriangle className="text-red-400 flex-shrink-0 mt-0.5" size={20} />
+          <div>
+            <p className="text-red-300 font-medium">Failed to load Strategy Intelligence</p>
+            <p className="text-red-400/80 text-sm mt-1">{error}</p>
+            <p className="text-muted-foreground text-xs mt-2">
+              If you're on Vercel, make sure your backend is deployed separately and VITE_API_BASE is configured.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Cause breakdown pills */}
       <div className="flex flex-wrap gap-2">

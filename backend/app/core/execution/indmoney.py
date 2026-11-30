@@ -48,7 +48,10 @@ class INDMoneyExecutionAdapter:
             return max(1, int(ticket_qty))
         if value <= 0:
             return max(1, int(ticket_qty))
-        if value <= 10 and ticket_qty > 1:
+        # If leg qty already equals ticket_qty, it's the total — don't multiply again.
+        # Only multiply when leg qty looks like a lot count (< ticket_qty), which
+        # happens for options where lot_size > 1 and qty stores lots not shares.
+        if value < ticket_qty and ticket_qty > 1:
             return value * ticket_qty
         return value
 
@@ -144,6 +147,9 @@ class INDMoneyExecutionAdapter:
         orders = self._build_orders(intent)
         entry_credit_total = self._estimate_entry_credit_and_store_leg_prices(intent)
         intent.entry_credit = entry_credit_total  # type: ignore[attr-defined]
+        
+        # Calculate margin requirement using INDMoney basket margin API
+        margin_required = self.calculate_margin_required(intent)
 
         if self.dry_run:
             protection = self.sync_protection(intent)
@@ -152,6 +158,7 @@ class INDMoneyExecutionAdapter:
                 "orders": orders,
                 "created_at": now_ist().isoformat(),
                 "entry_credit": entry_credit_total,
+                "margin_required": margin_required,
                 "protection": protection,
             }
 
@@ -167,6 +174,7 @@ class INDMoneyExecutionAdapter:
             "placed": placed,
             "filled_at": now_ist().isoformat(),
             "entry_credit": entry_credit_total,
+            "margin_required": margin_required,
             "protection": protection,
         }
 
@@ -499,3 +507,96 @@ class INDMoneyExecutionAdapter:
         entry_credit_total = float(getattr(intent, "entry_credit", 0.0) or 0.0)
         final_pnl = round(entry_credit_total - exit_cost_total, 2)
         return float(final_pnl), round(exit_cost_total, 2)
+
+    def calculate_margin_required(self, intent) -> float:
+        """Calculate margin requirement using INDMoney basket margin API.
+        
+        Falls back to spread-width estimate if API call fails.
+        """
+        try:
+            orders = self._build_orders(intent)
+            if not orders:
+                return 0.0
+            
+            # Build basket for margin API
+            basket = []
+            for order in orders:
+                basket.append({
+                    "security_id": order.get("security_id"),
+                    "exchange": order.get("exchange", "NSE"),
+                    "segment": order.get("segment", "DERIVATIVE"),
+                    "txn_type": order.get("txn_type"),
+                    "qty": order.get("qty"),
+                    "order_type": order.get("order_type", "MARKET"),
+                    "product": order.get("product", "MARGIN"),
+                })
+            
+            resp = self.client.get_margin_basket(basket)
+            
+            # Try multiple response formats
+            margin_val = (
+                resp.get("total_margin")
+                or resp.get("margin_required")
+                or resp.get("total")
+                or (resp.get("data") or {}).get("total_margin")
+                or (resp.get("data") or {}).get("margin_required")
+                or (resp.get("data") or {}).get("total")
+            )
+            
+            if margin_val and float(margin_val) > 0:
+                return round(float(margin_val), 2)
+                
+        except Exception as e:
+            logger.debug("INDMoney margin API failed: %s", e)
+        
+        # Fallback: spread-width estimate
+        return self._estimate_margin_fallback(intent)
+    
+    def _estimate_margin_fallback(self, intent) -> float:
+        """Fallback margin estimation using spread-width calculation."""
+        try:
+            ticket = get_ticket(intent)
+            qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
+            entry_value = abs(float(getattr(intent, "entry_credit", 0.0) or 0.0))
+            
+            short_count = 0
+            side_widths: List[float] = []
+            
+            for opt_type in ("CE", "PE"):
+                sells: List[float] = []
+                buys: List[float] = []
+                for leg in ticket.get("legs", []):
+                    if str(leg.get("type", "")).upper() != opt_type:
+                        continue
+                    strike = float(leg.get("strike", 0) or 0)
+                    if strike <= 0:
+                        continue
+                    side = str(leg.get("side", "")).upper()
+                    if side == "SELL":
+                        short_count += 1
+                        sells.append(strike)
+                    elif side == "BUY":
+                        buys.append(strike)
+                
+                protected_risk = 0.0
+                for sell_strike in sells:
+                    hedges = [b for b in buys if b >= sell_strike] if opt_type == "CE" else [b for b in buys if b <= sell_strike]
+                    if hedges:
+                        width = min(abs(h - sell_strike) for h in hedges)
+                        protected_risk += width * qty
+                if protected_risk > 0:
+                    side_widths.append(protected_risk)
+            
+            if side_widths:
+                estimated = max(side_widths) if len(side_widths) >= 2 else sum(side_widths)
+                # SEBI SPAN margin for short spreads ≈ spread_width * qty + 20% exposure
+                sebi_estimate = estimated * 1.20
+                return round(max(float(sebi_estimate), entry_value), 2)
+            
+            if short_count > 0:
+                # Naked short: use 15% of notional as SPAN estimate
+                return round(max(entry_value * 15.0, entry_value), 2)
+            
+            return round(entry_value, 2)
+        except Exception:
+            return 0.0

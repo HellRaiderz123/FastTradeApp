@@ -37,9 +37,10 @@ export interface Watchlist {
 
 export interface Quote {
   symbol: string
-  ltp: number
-  change: number
-  change_percent: number
+  ltp: number | null
+  change: number | null
+  change_percent: number | null
+  error?: string
 }
 
 export interface ScannerStrategy {
@@ -48,6 +49,7 @@ export interface ScannerStrategy {
   symbol: string
   timeframe: string
   is_active: boolean
+  last_signal_count?: number
 }
 
 export interface Holding {
@@ -68,8 +70,25 @@ export interface GreeksResult {
   premium: number
 }
 
+export interface Alert {
+  id: number
+  name: string
+  ticker: string
+  condition: { operator: string; price: number }
+  is_enabled: boolean
+  triggered_at?: string
+}
+
+export interface AIAnalysis {
+  symbol: string
+  score: number
+  recommendation: string
+  summary: string
+}
+
 // API functions
-export const fetchWatchlists = () => api<Watchlist[]>('/watchlists')
+export const fetchWatchlists = () => 
+  api<{ watchlists: Watchlist[]; total: number }>('/watchlists').then(res => res.watchlists)
 
 export const fetchQuotes = (watchlistId: number) =>
   api<{ quotes: Quote[] }>(`/watchlists/${watchlistId}/quotes`)
@@ -81,16 +100,49 @@ export const fetchScannerStrategies = () =>
   api<{ strategies: ScannerStrategy[] }>('/condition-scanner/strategies')
 
 export const fetchHoldings = () =>
-  api<{ holdings: Holding[] }>('/holdings')
+  api<{ holdings: Holding[]; count: number }>('/holdings').then(res => res.holdings)
 
 export const fetchGreeks = (params: {
-  spot_price: number
-  strike_price: number
-  time_to_expiry: number
-  risk_free_rate: number
+  spot: number
+  strike: number
+  expiry_days: number
   volatility: number
   option_type: 'CE' | 'PE'
-}) => api<GreeksResult>('/greeks/single', { method: 'POST', body: JSON.stringify(params) })
+}) => api<GreeksResult>('/greeks/single', { 
+  method: 'POST', 
+  body: JSON.stringify({ ...params, type: 'BUY', quantity: 1 }) 
+})
+
+export const fetchAlerts = () =>
+  api<{ alerts: Alert[] }>('/alerts/list').then(res => res.alerts || [])
+
+export const createAlert = (params: {
+  ticker: string
+  condition: { operator: string; price: number }
+  name?: string
+}) => api<Alert>('/alerts/create', { method: 'POST', body: JSON.stringify(params) })
+
+export const deleteAlert = (id: number) =>
+  api<void>(`/alerts/${id}`, { method: 'DELETE' })
+
+export const fetchSimpleAI = (symbol: string) =>
+  api<{ symbol: string; total: number; accuracy_pct: number | null; decisions: Array<{ action: string; confidence: number; rationale: string; analysed_at: string }> }>(`/ai-analysis/history/${symbol}`)
+
+export const fetchOptionsChain = (symbol: string, expiry?: string) =>
+  api<{ symbol: string; expiry: string; spot: number; chain: Array<{ strike: number; ce_ltp: number; ce_iv: number; ce_delta: number; pe_ltp: number; pe_iv: number; pe_delta: number }> }>(
+    `/options/real/chain/${symbol}${expiry ? `?expiry=${expiry}` : ''}`
+  )
+
+export const fetchExpiries = (symbol: string) =>
+  api<{ symbol: string; expiries: string[] }>(`/options/real/expiries/${symbol}`)
+
+export const createPaperTrade = (params: {
+  symbol: string
+  action: 'BUY' | 'SELL'
+  quantity: number
+  price: number
+  source?: string
+}) => api<{ id: number; symbol: string }>('/holdings', { method: 'POST', body: JSON.stringify({ ...params, source: params.source || 'extension' }) })
 
 export const saveConfig = (host: string, token: string) =>
   chrome.storage.local.set({ host, token })

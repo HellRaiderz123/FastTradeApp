@@ -435,13 +435,17 @@ def _scan_underlying(db: Session, cfg: AutoTraderConfig, underlying: str, execut
         return
 
     # Run full strategy engine
+    # Log the lots value being used for debugging
+    configured_lots = cfg.lots or 1
+    logger.info(f"Auto-trader: Using lots={configured_lots} (cfg.lots={cfg.lots}) for {underlying}")
+    
     payload = {
         "underlying": underlying,
         "interval": "15minute",
         "use_ml": False,
         "min_confidence": cfg.min_confidence or 70,
         "risk_mode": cfg.risk_mode or "BALANCED",
-        "lots": cfg.lots or 1,
+        "lots": configured_lots,
         "capital": cfg.capital or 100000,
     }
 
@@ -630,6 +634,10 @@ def _auto_enter_position(
     executor,
 ):
     """Create an ExecutionIntent and immediately execute it."""
+    
+    # Log the ticket lots for debugging
+    ticket_lots = ticket.get("lots", "NOT_SET")
+    logger.info(f"Auto-trader ENTRY: {strategy} for {underlying} with ticket.lots={ticket_lots}, cfg.lots={cfg.lots}")
 
     # Calculate TP/SL
     # 💡 Priority: Use database setting (Settings UI) over hardcoded profiles
