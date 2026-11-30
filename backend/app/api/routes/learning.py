@@ -126,7 +126,7 @@ def get_failure_patterns(
 @router.post("/backfill-reflections")
 def backfill_reflections(db: Session = Depends(get_db)):
     """Backfill reflections for all existing LOSS trades from execution_intents."""
-    from app.db.models import ExecutionIntent
+    from app.db.models_intent import ExecutionIntent
     from app.db.models_sl_reflection import SLReflection
     from app.services.sl_reflection_engine import reflect_on_sl
 
