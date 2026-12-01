@@ -77,12 +77,10 @@ async def get_overall_sentiment() -> Dict[str, Any]:
             logger.warning(f"Error fetching VIX: {e}")
             sentiment_components["vix"] = None
         
-        # 2. Put-Call Ratio Analysis (25% weight)
+        # 2. Put-Call Ratio Analysis (25% weight) — fetch from real option chain
         try:
-            # Fetch NIFTY options data for PCR calculation
-            # In production, calculate from actual option chain
-            # For now, use mock PCR
-            pcr_value = 0.85  # Mock value
+            pcr_data = await get_pcr_analysis()
+            pcr_value = pcr_data.get("pcr", 0.0)
             
             if pcr_value < 0.7:
                 pcr_interpretation = "BULLISH"
@@ -103,7 +101,10 @@ async def get_overall_sentiment() -> Dict[str, Any]:
             sentiment_components["pcr"] = {
                 "value": round(pcr_value, 2),
                 "interpretation": pcr_interpretation,
-                "score": pcr_score
+                "score": pcr_score,
+                "basis": pcr_data.get("basis", "OI"),
+                "put_oi": pcr_data.get("put_oi"),
+                "call_oi": pcr_data.get("call_oi"),
             }
             
             weights["pcr"] = 0.25
@@ -152,13 +153,56 @@ async def get_overall_sentiment() -> Dict[str, Any]:
             logger.warning(f"Error fetching A/D ratio: {e}")
             sentiment_components["advance_decline"] = None
         
-        # 4. Price Momentum (20% weight)
+        # 4. Price Momentum (20% weight) — fetch real NIFTY quote with prev_close
         try:
-            from app.core.market.provider import fetch_ltp
-            prices = fetch_ltp(["NIFTY"])
-            ltp = float(prices.get("NIFTY") or 0)
+            from app.core.market.provider import get_bulk_quotes
+            quotes = get_bulk_quotes(["NIFTY"])
+            nifty_quote = quotes.get("NSE:NIFTY") or quotes.get("NIFTY") or {}
+            ltp = float(nifty_quote.get("last_price") or 0)
+            prev_close = float((nifty_quote.get("ohlc") or {}).get("close") or 0)
+            
+            if ltp > 0 and prev_close > 0:
+                change_pct = ((ltp - prev_close) / prev_close) * 100
+            elif ltp > 0:
+                # Fallback: try NSE allIndices API for NIFTY 50 prev_close
+                try:
+                    from app.api.routes.nse_data import _nse_get
+                    data = _nse_get("/api/allIndices", "/market-data-pre-open/")
+                    if data and isinstance(data, dict):
+                        for idx in data.get("data") or []:
+                            name = (idx.get("indexSymbol") or idx.get("index") or "").upper()
+                            if name in ("NIFTY 50", "NIFTY50", "NIFTY"):
+                                prev_close = float(idx.get("previousClose") or 0)
+                                nse_ltp = float(idx.get("last") or 0)
+                                if nse_ltp > 0:
+                                    ltp = nse_ltp
+                                break
+                    if prev_close > 0 and ltp > 0:
+                        change_pct = ((ltp - prev_close) / prev_close) * 100
+                    else:
+                        change_pct = 0.0
+                except Exception:
+                    change_pct = 0.0
+            else:
+                # Last resort: try NSE allIndices directly
+                try:
+                    from app.api.routes.nse_data import _nse_get
+                    data = _nse_get("/api/allIndices", "/market-data-pre-open/")
+                    if data and isinstance(data, dict):
+                        for idx in data.get("data") or []:
+                            name = (idx.get("indexSymbol") or idx.get("index") or "").upper()
+                            if name in ("NIFTY 50", "NIFTY50", "NIFTY"):
+                                ltp = float(idx.get("last") or 0)
+                                prev_close = float(idx.get("previousClose") or 0)
+                                break
+                    if prev_close > 0 and ltp > 0:
+                        change_pct = ((ltp - prev_close) / prev_close) * 100
+                    else:
+                        change_pct = 0.0
+                except Exception:
+                    change_pct = 0.0
+            
             if ltp > 0:
-                change_pct = 0.0  # no prev close from LTP-only; treat as flat
                 if change_pct > 1.0:
                     momentum_score = 80
                     momentum_state = "STRONG_BULLISH"
@@ -175,6 +219,8 @@ async def get_overall_sentiment() -> Dict[str, Any]:
                     momentum_score = 20
                     momentum_state = "STRONG_BEARISH"
                 sentiment_components["momentum"] = {
+                    "nifty_ltp": round(ltp, 2),
+                    "nifty_prev_close": round(prev_close, 2),
                     "nifty_change_percent": round(change_pct, 2),
                     "state": momentum_state,
                     "score": momentum_score

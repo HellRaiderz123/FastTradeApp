@@ -152,8 +152,8 @@ function AppInner() {
                 <main className="flex-1 overflow-auto p-6">
                   <Suspense fallback={<PageLoader />}>
                     <Routes>
-                      <Route path="/" element={<Terminal />} />
-                      <Route path="/dashboard" element={<Dashboard />} />
+                      <Route path="/" element={<Dashboard />} />
+                      <Route path="/terminal" element={<Terminal />} />
                       <Route path="/screener" element={<Screener />} />
                       <Route path="/heatmap" element={<Heatmap />} />
                       <Route path="/options" element={<OptionsChain />} />

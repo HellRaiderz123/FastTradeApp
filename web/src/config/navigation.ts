@@ -84,8 +84,8 @@ export const NAV_SECTIONS: NavSection[] = [
     id: 'market',
     label: 'Market',
     items: [
-      { path: '/', icon: Command, label: 'Terminal' },
-      { path: '/dashboard', icon: TrendingUp, label: 'Dashboard' },
+      { path: '/terminal', icon: Command, label: 'Terminal' },
+      { path: '/', icon: TrendingUp, label: 'Dashboard' },
       { path: '/screener', icon: Search, label: 'Screener' },
       { path: '/heatmap', icon: Grid, label: 'Heatmap' },
       { path: '/watchlists', icon: Star, label: 'Watchlists' },

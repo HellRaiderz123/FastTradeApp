@@ -290,8 +290,9 @@ def _get_bulk_quotes_indstocks(symbols: List[str]) -> Dict[str, Dict]:
                     "open":  q.get("open", ltp),
                     "high":  q.get("high", ltp),
                     "low":   q.get("low", ltp),
-                    "close": prev_close,
+                    "close": prev_close,  # ohlc.close = prev_close for change calculation
                 },
+                "prev_close": prev_close,  # also expose directly
                 "volume": q.get("volume", 0),
                 "average_price": ltp,
                 "depth": {
