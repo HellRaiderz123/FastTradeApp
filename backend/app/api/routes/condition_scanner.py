@@ -154,6 +154,8 @@ class ExitConfig(BaseModel):
     walk_forward_windows: int = 3
     walk_forward_train_pct: float = 67.0
     cooldown_bars: int = 0  # Min bars between trades per symbol (0 = auto based on timeframe)
+    intraday_entry_start: Optional[str] = None  # IST HH:MM e.g. "09:15" — only entries after this time
+    intraday_entry_end: Optional[str] = None    # IST HH:MM e.g. "13:00" — no new entries after this time
 
 class StrategyCreate(BaseModel):
     name: str
@@ -2450,6 +2452,27 @@ def _backtest_symbol(
     
     # Intraday square-off: for Equity Intraday strategies, force exit at 15:15 IST
     is_intraday_strategy = strategy_type == "Equity Intraday"
+    
+    # Parse configurable entry window (IST) → convert to UTC minutes for comparison
+    # Defaults: start=09:15 IST (03:45 UTC), end=13:00 IST (07:30 UTC)
+    def _ist_to_utc_minutes(ist_str: Optional[str], default_h: int, default_m: int) -> int:
+        if ist_str:
+            try:
+                h, m = map(int, ist_str.split(":"))
+                # IST = UTC + 5:30, so UTC = IST - 5:30
+                total_ist = h * 60 + m
+                total_utc = total_ist - 330  # subtract 5h30m
+                return total_utc
+            except Exception:
+                pass
+        return default_h * 60 + default_m
+
+    entry_start_utc = _ist_to_utc_minutes(
+        exit_config.get("intraday_entry_start"), 3, 45  # 09:15 IST = 03:45 UTC
+    )
+    entry_end_utc = _ist_to_utc_minutes(
+        exit_config.get("intraday_entry_end"), 7, 30   # 13:00 IST = 07:30 UTC
+    )
 
     for i in range(lookback, len(candles)):
         c = candles[i]
@@ -2466,10 +2489,9 @@ def _backtest_symbol(
             # Compare in UTC (DB stores UTC timestamps)
             bar_minutes_utc = bar_ts.hour * 60 + bar_ts.minute
             squareoff_minutes_utc = INTRADAY_SQUAREOFF_HOUR_UTC * 60 + INTRADAY_SQUAREOFF_MINUTE_UTC
-            last_entry_minutes_utc = INTRADAY_LAST_ENTRY_HOUR_UTC * 60 + INTRADAY_LAST_ENTRY_MINUTE_UTC
             if bar_minutes_utc >= squareoff_minutes_utc:
                 is_squareoff_bar = True
-            if bar_minutes_utc >= last_entry_minutes_utc:
+            if bar_minutes_utc >= entry_end_utc or bar_minutes_utc < entry_start_utc:
                 is_past_last_entry_time = True
 
         closes = [float(x.close) for x in candles[:i + 1]]

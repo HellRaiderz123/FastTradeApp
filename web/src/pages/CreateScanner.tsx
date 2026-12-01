@@ -51,6 +51,8 @@ interface ExitConfig {
   walk_forward_windows?: number;
   walk_forward_train_pct?: number;
   exit_conditions?: Condition[];
+  intraday_entry_start?: string;  // IST HH:MM e.g. "09:15"
+  intraday_entry_end?: string;    // IST HH:MM e.g. "13:00"
 }
 
 interface Strategy {
@@ -352,6 +354,8 @@ const DEFAULT_EXIT_CONFIG: ExitConfig = {
   walk_forward_windows: 3,
   walk_forward_train_pct: 67,
   exit_conditions: [],
+  intraday_entry_start: '09:15',
+  intraday_entry_end: '13:00',
 };
 
 const TYPE_COLORS: Record<string, string> = {
@@ -2205,6 +2209,51 @@ const CreateScanner: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Intraday Entry Time Window — only for Equity Intraday */}
+                  {editorType === 'Equity Intraday' && (
+                    <div className="mt-4 rounded-lg border border-violet-500/20 bg-violet-500/5 p-3">
+                      <div className="flex items-center justify-between mb-2">
+                        <div>
+                          <p className="text-sm font-medium text-violet-300">Entry Time Window (IST)</p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Only enter new trades between these times. Square-off still happens at 15:15 IST.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div>
+                          <label className="text-[11px] text-slate-400 block mb-1">From</label>
+                          <input
+                            type="time"
+                            value={editorExit.intraday_entry_start ?? '09:15'}
+                            min="09:15"
+                            max="14:45"
+                            onChange={e => setEditorExit({ ...editorExit, intraday_entry_start: e.target.value })}
+                            className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
+                          />
+                        </div>
+                        <span className="text-slate-500 mt-4">→</span>
+                        <div>
+                          <label className="text-[11px] text-slate-400 block mb-1">To</label>
+                          <input
+                            type="time"
+                            value={editorExit.intraday_entry_end ?? '13:00'}
+                            min="09:15"
+                            max="14:45"
+                            onChange={e => setEditorExit({ ...editorExit, intraday_entry_end: e.target.value })}
+                            className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditorExit({ ...editorExit, intraday_entry_start: '09:15', intraday_entry_end: '13:00' })}
+                          className="mt-4 text-[10px] text-slate-500 hover:text-white px-2 py-1 rounded bg-slate-800 border border-slate-700"
+                          title="Reset to default"
+                        >Reset</button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Conditional Exit */}
                   <div className="mt-4 rounded-lg border border-orange-500/20 bg-orange-500/5 p-3">
                     <div className="flex items-center justify-between mb-2">
@@ -2791,98 +2840,128 @@ const CreateScanner: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Summary metrics */}
-                    <div className="grid grid-cols-2 gap-2 mb-3">
-                      <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
-                        <p className="text-[10px] text-slate-500 uppercase">Total Return</p>
-                        <p className={`text-base font-bold ${displayedBacktestResult!.summary.total_return_pct >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-                          {displayedBacktestResult!.summary.total_return_pct >= 0 ? '+' : ''}{displayedBacktestResult!.summary.total_return_pct}%
-                        </p>
-                      </div>
-                      <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
-                        <p className="text-[10px] text-slate-500 uppercase">Win Rate</p>
-                        <p className="text-base font-bold text-white">{displayedBacktestResult!.summary.win_rate}%</p>
-                      </div>
-                      <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
-                        <p className="text-[10px] text-slate-500 uppercase">Total Trades</p>
-                        <p className="text-base font-bold text-white">{displayedBacktestResult!.summary.total_trades}</p>
-                      </div>
-                      <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
-                        <p className="text-[10px] text-slate-500 uppercase">Max Drawdown</p>
-                        <p className="text-base font-bold text-red-400">-{displayedBacktestResult!.summary.max_drawdown_pct}%</p>
-                      </div>
-                    </div>
+                    {/* Summary metrics — 4 hero tiles */}
+                    {(() => {
+                      const s = displayedBacktestResult!.summary;
+                      const totalRet = s.total_return_pct;
+                      const annualRet = s.annual_return_pct;
+                      return (
+                        <>
+                          <div className="grid grid-cols-2 gap-2 mb-2">
+                            <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
+                              <p className="text-[10px] text-slate-500 uppercase">Total Return</p>
+                              <p className={`text-base font-bold ${totalRet >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                {totalRet >= 0 ? '+' : ''}{totalRet}%
+                              </p>
+                              <p className={`text-[9px] mt-0.5 ${annualRet >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                                {annualRet >= 0 ? '+' : ''}{annualRet}% ann.
+                              </p>
+                            </div>
+                            <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
+                              <p className="text-[10px] text-slate-500 uppercase">Win Rate</p>
+                              <p className="text-base font-bold text-white">{s.win_rate}%</p>
+                              <p className="text-[9px] text-slate-600 mt-0.5">{s.winners}W / {s.losers}L</p>
+                            </div>
+                            <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
+                              <p className="text-[10px] text-slate-500 uppercase">Total Trades</p>
+                              <p className="text-base font-bold text-white">{s.total_trades}</p>
+                              <p className="text-[9px] text-slate-600 mt-0.5">{s.symbols_traded}/{s.symbols_scanned} syms</p>
+                            </div>
+                            <div className="bg-slate-800/70 rounded-lg p-2.5 text-center">
+                              <p className="text-[10px] text-slate-500 uppercase">Max Drawdown</p>
+                              <p className="text-base font-bold text-red-400">-{s.max_drawdown_pct}%</p>
+                              <p className={`text-[9px] mt-0.5 ${s.sharpe_ratio >= 0 ? 'text-slate-500' : 'text-red-600'}`}>
+                                Sharpe {s.sharpe_ratio}
+                              </p>
+                            </div>
+                          </div>
 
-                    {/* Capital */}
-                    <div className="bg-slate-800/50 rounded-lg p-2.5 mb-3 flex items-center justify-between">
-                      <span className="text-xs text-slate-400">Capital</span>
-                      <span className="text-xs text-white">
-                        {formatCurrency(displayedBacktestResult!.initial_capital)} → {formatCurrency(displayedBacktestResult!.final_capital)}
-                      </span>
-                    </div>
+                          {/* Capital row */}
+                          <div className="bg-slate-800/50 rounded-lg px-2.5 py-2 mb-2 flex items-center justify-between">
+                            <span className="text-[10px] text-slate-400">Capital</span>
+                            <span className="text-[10px] text-white">
+                              {formatCurrency(displayedBacktestResult!.initial_capital)}
+                              <span className={`mx-1 ${totalRet >= 0 ? 'text-green-500' : 'text-red-500'}`}>→</span>
+                              {formatCurrency(displayedBacktestResult!.final_capital)}
+                            </span>
+                          </div>
 
-                    {/* More metrics */}
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 mb-3 text-xs">
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Sharpe</span>
-                        <span className="text-white">{displayedBacktestResult!.summary.sharpe_ratio}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">P. Factor</span>
-                        <span className="text-white">{displayedBacktestResult!.summary.profit_factor}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Avg Win</span>
-                        <span className="text-green-400">+{displayedBacktestResult!.summary.avg_win_pct}%</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Avg Loss</span>
-                        <span className="text-red-400">{displayedBacktestResult!.summary.avg_loss_pct}%</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Max Win</span>
-                        <span className="text-green-400">+{displayedBacktestResult!.summary.max_win_pct}%</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Max Loss</span>
-                        <span className="text-red-400">{displayedBacktestResult!.summary.max_loss_pct}%</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Annual Ret</span>
-                        <span className={displayedBacktestResult!.summary.annual_return_pct >= 0 ? 'text-green-400' : 'text-red-400'}>
-                          {displayedBacktestResult!.summary.annual_return_pct}%
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Symbols</span>
-                        <span className="text-white">{displayedBacktestResult!.summary.symbols_traded}/{displayedBacktestResult!.summary.symbols_scanned}</span>
-                      </div>
-                    </div>
-
-                    {(displayedBacktestResult as any).walk_forward?.enabled && (
-                      <div className="mb-3 rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-3 text-xs">
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-cyan-300 font-semibold">Walk-forward validation</span>
-                          <span className="text-slate-300">
-                            Pass rate: {(displayedBacktestResult as any).walk_forward?.pass_rate_pct ?? 0}%
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
-                          <span>Avg OOS return</span>
-                          <span>{(displayedBacktestResult as any).walk_forward?.avg_out_of_sample_return_pct ?? 0}%</span>
-                        </div>
-                        <div className="space-y-1">
-                          {(((displayedBacktestResult as any).walk_forward?.windows) || []).map((window: any, idx: number) => (
-                            <div key={idx} className="flex items-center justify-between rounded bg-slate-900/40 px-2 py-1 text-[10px]">
-                              <span className="text-slate-400">{window.test_start} → {window.test_end}</span>
-                              <span className={window.passed ? 'text-green-400' : 'text-red-400'}>
-                                {window.out_of_sample_return_pct}% • {window.passed ? 'PASS' : 'FAIL'}
+                          {/* Secondary metrics grid */}
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1 mb-3 text-xs">
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">P. Factor</span>
+                              <span className={s.profit_factor >= 1 ? 'text-white' : 'text-red-400'}>{s.profit_factor}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Avg/trade</span>
+                              <span className={s.avg_pnl_pct >= 0 ? 'text-green-400' : 'text-red-400'}>
+                                {s.avg_pnl_pct >= 0 ? '+' : ''}{s.avg_pnl_pct}%
                               </span>
                             </div>
-                          ))}
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Avg Win</span>
+                              <span className="text-green-400">+{s.avg_win_pct}%</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Avg Loss</span>
+                              <span className="text-red-400">{s.avg_loss_pct}%</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Max Win</span>
+                              <span className="text-green-400">+{s.max_win_pct}%</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Max Loss</span>
+                              <span className="text-red-400">{s.max_loss_pct}%</span>
+                            </div>
+                          </div>
+                        </>
+                      );
+                    })()}
+
+                    {/* Walk-forward validation — compact pill summary + expandable rows */}
+                    {(displayedBacktestResult as any).walk_forward?.enabled && (() => {
+                      const wf = (displayedBacktestResult as any).walk_forward;
+                      const passRate = wf.pass_rate_pct ?? 0;
+                      const oosReturn = wf.avg_out_of_sample_return_pct ?? 0;
+                      const windows: any[] = wf.windows || [];
+                      const passColor = passRate >= 67 ? 'text-green-400' : passRate >= 34 ? 'text-yellow-400' : 'text-red-400';
+                      return (
+                        <div className="mb-3 rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-2.5 text-xs">
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-cyan-300 font-semibold text-[11px]">Walk-forward</span>
+                            <div className="flex items-center gap-2">
+                              <span className={`font-bold text-[11px] ${passColor}`}>{passRate}% pass</span>
+                              <span className={`text-[10px] ${oosReturn >= 0 ? 'text-slate-400' : 'text-red-400'}`}>
+                                OOS {oosReturn >= 0 ? '+' : ''}{oosReturn}%
+                              </span>
+                            </div>
+                          </div>
+                          <div className="space-y-1">
+                            {windows.map((w: any, idx: number) => (
+                              <div key={idx} className={`flex items-center justify-between rounded px-2 py-1 text-[10px] ${
+                                w.passed ? 'bg-green-500/10 border border-green-500/20' : 'bg-red-500/10 border border-red-500/20'
+                              }`}>
+                                <span className="text-slate-400">{w.test_start} → {w.test_end}</span>
+                                <div className="flex items-center gap-2">
+                                  <span className={w.out_of_sample_return_pct >= 0 ? 'text-green-400' : 'text-red-400'}>
+                                    {w.out_of_sample_return_pct >= 0 ? '+' : ''}{w.out_of_sample_return_pct}%
+                                  </span>
+                                  {w.overfit_gap_pct !== undefined && (
+                                    <span className="text-slate-600" title="Train − OOS gap">
+                                      gap {w.overfit_gap_pct > 0 ? '+' : ''}{w.overfit_gap_pct}%
+                                    </span>
+                                  )}
+                                  <span className={`font-semibold ${w.passed ? 'text-green-400' : 'text-red-400'}`}>
+                                    {w.passed ? '✓' : '✗'}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Tabs: summary / symbols / trades / monthly */}
                     <div className="flex border-b border-slate-700 mb-3">
@@ -3041,34 +3120,67 @@ const CreateScanner: React.FC = () => {
                     {/* Tab: Trade Log */}
                     {btTab === 'trades' && (
                       <div className="max-h-[400px] overflow-y-auto custom-scrollbar space-y-1">
-                        {(displayedBacktestResult!.all_trades?.length ?? 0) > 0 ? (displayedBacktestResult!.all_trades ?? []).map((t: any, i) => (
+                        {(displayedBacktestResult!.all_trades?.length ?? 0) > 0 ? (displayedBacktestResult!.all_trades ?? []).map((t: any, i) => {
+                          const fmtDate = (iso: string) => {
+                            if (!iso) return '—';
+                            try {
+                              return new Date(iso).toLocaleString('en-IN', {
+                                timeZone: 'Asia/Kolkata',
+                                day: '2-digit', month: 'short',
+                                hour: '2-digit', minute: '2-digit', hour12: false,
+                              });
+                            } catch { return iso.slice(0, 16); }
+                          };
+                          const exitBadge: Record<string, string> = {
+                            TP: 'bg-green-500/20 text-green-300',
+                            SL: 'bg-red-500/20 text-red-300',
+                            TSL: 'bg-yellow-500/20 text-yellow-300',
+                            COND_EXIT: 'bg-orange-500/20 text-orange-300',
+                            INTRADAY_SQUAREOFF: 'bg-purple-500/20 text-purple-300',
+                            OPEN: 'bg-cyan-500/20 text-cyan-300',
+                          };
+                          const exitLabel: Record<string, string> = {
+                            INTRADAY_SQUAREOFF: 'SQ-OFF',
+                            COND_EXIT: 'COND',
+                          };
+                          const priceUp = t.exit_price >= t.entry_price;
+                          return (
                           <div key={i} className="bg-slate-800/50 rounded p-2 border border-slate-700/30 text-[10px]">
                             <div className="flex items-center justify-between mb-0.5">
                               <span className="font-semibold text-white">{t.symbol}</span>
-                              <span className={`font-bold ${t.pnl_pct >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-                                {t.pnl_pct >= 0 ? '+' : ''}{t.pnl_pct}%
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {t.pnl_amount !== undefined && (
+                                  <span className={`text-[9px] ${t.pnl_amount >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                                    {t.pnl_amount >= 0 ? '+' : ''}₹{Number(t.pnl_amount).toFixed(0)}
+                                  </span>
+                                )}
+                                <span className={`font-bold ${t.pnl_pct >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                  {t.pnl_pct >= 0 ? '+' : ''}{t.pnl_pct}%
+                                </span>
+                              </div>
                             </div>
-                            <div className="flex items-center justify-between text-slate-500">
-                              <span>₹{t.entry_price} → ₹{t.exit_price}</span>
-                              <span className={`px-1 py-0.5 rounded text-[9px] font-medium ${
-                                t.exit_reason === 'TP' ? 'bg-green-500/20 text-green-300' :
-                                t.exit_reason === 'SL' ? 'bg-red-500/20 text-red-300' :
-                                t.exit_reason === 'TSL' ? 'bg-yellow-500/20 text-yellow-300' :
-                                t.exit_reason === 'COND_EXIT' ? 'bg-orange-500/20 text-orange-300' :
-                                'bg-blue-500/20 text-blue-300'
-                              }`}>{t.exit_reason}</span>
+                            <div className="flex items-center justify-between text-slate-400 mb-0.5">
+                              <span className="flex items-center gap-1">
+                                ₹{t.entry_price}
+                                <span className={priceUp ? 'text-green-400' : 'text-red-400'}>→</span>
+                                ₹{t.exit_price}
+                              </span>
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                                exitBadge[t.exit_reason] ?? 'bg-blue-500/20 text-blue-300'
+                              }`}>{exitLabel[t.exit_reason] ?? t.exit_reason}</span>
                             </div>
                             {applyZerodhaCharges && t.charges !== undefined && (
-                              <div className="text-orange-300 mt-0.5">
+                              <div className="text-orange-300 mb-0.5">
                                 Charges: ₹{Number(t.charges).toFixed(2)}
                               </div>
                             )}
-                            <div className="text-slate-600 mt-0.5">
-                              {t.entry_date} → {t.exit_date} ({t.holding_bars} bars)
+                            <div className="text-slate-600">
+                              {fmtDate(t.entry_date)} → {fmtDate(t.exit_date)}
+                              <span className="ml-1 text-slate-700">({t.holding_bars}b)</span>
                             </div>
                           </div>
-                        )) : (
+                          );
+                        }) : (
                           <p className="text-xs text-slate-500 text-center py-4">No trades generated</p>
                         )}
                       </div>
