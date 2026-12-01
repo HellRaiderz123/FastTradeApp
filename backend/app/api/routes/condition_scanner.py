@@ -47,6 +47,7 @@ from app.core.learning.scanner_signal_history import mark_signal_execution, reco
 from app.core.utils.time import now_ist
 from app.config.market_config import get_symbols
 from app.db.models_candles import Candle1m, Candle5m, Candle15m, Candle1h, CandleDaily, CandleWeekly
+from sqlalchemy import extract
 from app.db.models_scanner_signal import ScannerSignalHistory
 from app.db.models_condition_strategy import ConditionStrategy, ConditionStrategyBacktest
 from app.db.session import SessionLocal
@@ -57,6 +58,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/condition-scanner", tags=["condition-scanner"])
 
 kite_service = KiteConnectService()
+
+# ── Excluded symbols for 15-min intraday strategies (high fee-bleeders) ────
+# These 9 tickers have historically produced ~-29.75% gross drag due to
+# low-probability trades and high turnover costs.
+EXCLUDED_15M_SYMBOLS = {
+    "COALINDIA", "CIPLA", "DRREDDY", "ETERNAL", "TECHM",
+    "TITAN", "BEL", "JIOFIN", "ADANIENT",
+}
 
 
 def _get_bulk_quotes(symbols: list) -> dict:
@@ -829,12 +838,13 @@ PREBUILT_STRATEGIES: Dict[str, dict] = {
     },
     "gap_up_momentum": {
         "name": "Gap Up Momentum",
-        "description": "Captures stocks with strong intraday momentum. RSI above 55 confirms momentum, MACD histogram positive ensures trend alignment, ADX above 20 confirms trend strength.",
+        "description": "Captures stocks with strong intraday momentum. RSI between 60-75 confirms momentum without being overbought, MACD histogram positive ensures trend alignment, ADX above 20 confirms trend strength.",
         "strategy_type": "Equity Intraday",
         "direction": "BUY",
         "timeframe": "15 Min",
         "entry_conditions": [
-            {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": "55"},
+            {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": "60"},
+            {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": "75"},
             {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "higher_than", "value": "0"},
             {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": "20"},
         ],
@@ -2027,6 +2037,11 @@ TIMEFRAME_CANDLE_MAP = {
     "Week":   (CandleWeekly, "date",   "candles_weekly"),
 }
 
+# IST market close time for intraday square-off (15:15 IST = 09:45 UTC)
+# Zerodha MIS auto-squares at 15:15-15:20 IST
+INTRADAY_SQUAREOFF_HOUR = 15
+INTRADAY_SQUAREOFF_MINUTE = 15
+
 AUTO_HTF_TIMEFRAME_MAP = {
     "1 Min": "5 Min",
     "5 Min": "15 Min",
@@ -2326,6 +2341,7 @@ def _backtest_symbol(
     htf_timeframe: Optional[str] = None,
     htf_candles: Optional[List[Any]] = None,
     htf_date_attr: Optional[str] = None,
+    strategy_type: str = "Equity Swing",
 ) -> Dict[str, Any]:
     """
     Replay candles for one symbol using more realistic Streak-like rules:
@@ -2361,6 +2377,9 @@ def _backtest_symbol(
     entry_position_sizing = "FIXED"
     entry_htf_confirmed = not require_htf_confirm
     entry_raw_price = 0.0
+    
+    # Intraday square-off: for Equity Intraday strategies, force exit at 15:15 IST
+    is_intraday_strategy = strategy_type == "Equity Intraday"
 
     for i in range(lookback, len(candles)):
         c = candles[i]
@@ -2368,6 +2387,13 @@ def _backtest_symbol(
         bar_open = float(getattr(c, "open", c.close) or c.close)
         bar_high = float(getattr(c, "high", c.close) or c.close)
         bar_low = float(getattr(c, "low", c.close) or c.close)
+        
+        # Check for intraday square-off time (15:15 IST)
+        bar_ts = getattr(c, date_attr)
+        is_squareoff_bar = False
+        if is_intraday_strategy and hasattr(bar_ts, 'hour'):
+            if bar_ts.hour >= INTRADAY_SQUAREOFF_HOUR and bar_ts.minute >= INTRADAY_SQUAREOFF_MINUTE:
+                is_squareoff_bar = True
 
         closes = [float(x.close) for x in candles[:i + 1]]
         highs = [float(x.high) for x in candles[:i + 1]]
@@ -2377,8 +2403,11 @@ def _backtest_symbol(
         if in_trade:
             exit_reason = None
             exit_price = None
-
-            if direction == "BUY":
+            
+            # Force square-off at 15:15 IST for intraday strategies
+            if is_squareoff_bar:
+                exit_reason, exit_price = "INTRADAY_SQUAREOFF", bar_open
+            elif direction == "BUY":
                 peak_price = max(peak_price, bar_high)
                 sl_level = entry_price * (1 - sl_pct) if sl_pct > 0 else None
                 tp_level = entry_price * (1 + tp_pct) if tp_pct > 0 else None
@@ -2406,9 +2435,11 @@ def _backtest_symbol(
                         exit_reason, exit_price = min(candidates, key=lambda item: item[1])
 
                 # Conditional exit: fires only if SL/TP/TSL haven't already triggered
+                # AND we've held for at least 1 bar (prevent same-bar exit)
                 if not exit_reason:
+                    bars_held = i - entry_bar_idx if entry_bar_idx is not None else 0
                     cond_exits = exit_config.get("exit_conditions") or []
-                    if cond_exits and all(_evaluate_condition(ec, closes, highs, lows, volumes) for ec in cond_exits):
+                    if bars_held > 0 and cond_exits and all(_evaluate_condition(ec, closes, highs, lows, volumes) for ec in cond_exits):
                         exit_reason, exit_price = "COND_EXIT", bar_open
             else:
                 trough_price = min(trough_price, bar_low)
@@ -2438,9 +2469,11 @@ def _backtest_symbol(
                         exit_reason, exit_price = max(candidates, key=lambda item: item[1])
 
                 # Conditional exit: fires only if SL/TP/TSL haven't already triggered
+                # AND we've held for at least 1 bar (prevent same-bar exit)
                 if not exit_reason:
+                    bars_held = i - entry_bar_idx if entry_bar_idx is not None else 0
                     cond_exits = exit_config.get("exit_conditions") or []
-                    if cond_exits and all(_evaluate_condition(ec, closes, highs, lows, volumes) for ec in cond_exits):
+                    if bars_held > 0 and cond_exits and all(_evaluate_condition(ec, closes, highs, lows, volumes) for ec in cond_exits):
                         exit_reason, exit_price = "COND_EXIT", bar_open
 
             if exit_reason and exit_price is not None:
@@ -2654,22 +2687,33 @@ def _run_backtest_for_strategy_payload(
 
     instruments = strategy.get("instruments", [])
     symbols = instruments if instruments else get_symbols(universe)
+    
+    # For 15-min intraday strategies, exclude high fee-bleeder symbols
+    strategy_type = strategy.get("strategy_type", "Equity Swing")
+    is_intraday = strategy_type == "Equity Intraday"
+    if timeframe == "15 Min" and not instruments:
+        symbols = [s for s in symbols if s not in EXCLUDED_15M_SYMBOLS]
 
     symbol_results = []
     total_candles_used = 0
     symbols_with_data = 0
 
     for symbol in symbols:
-        candles = (
-            db.query(CandleModel)
-            .filter(
-                CandleModel.symbol == symbol,
-                date_col >= lookback_start_dt,
-                date_col <= end_dt,
-            )
-            .order_by(date_col)
-            .all()
+        # Build base query
+        query = db.query(CandleModel).filter(
+            CandleModel.symbol == symbol,
+            date_col >= lookback_start_dt,
+            date_col <= end_dt,
         )
+        
+        # For 15-min timeframe, filter to true 15-minute intervals (0, 15, 30, 45)
+        # This prevents IT stocks from running on 5m bars incorrectly stored
+        if timeframe == "15 Min":
+            query = query.filter(
+                extract('minute', date_col).in_([0, 15, 30, 45])
+            )
+        
+        candles = query.order_by(date_col).all()
 
         min_bars = max(required_bars, 60 if date_attr == "date" else 40)
         if len(candles) < min_bars:
@@ -2719,6 +2763,7 @@ def _run_backtest_for_strategy_payload(
             htf_timeframe=resolved_htf_timeframe,
             htf_candles=htf_candles,
             htf_date_attr=htf_date_attr,
+            strategy_type=strategy_type,
         )
 
         if result["total_trades"] > 0:

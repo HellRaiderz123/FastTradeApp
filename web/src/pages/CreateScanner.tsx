@@ -211,6 +211,12 @@ interface DiscoveryLeaderboardEntry {
   sharpe_ratio?: number;
   total_trades?: number;
   final_capital?: number | null;
+  // Full strategy data for loading into editor
+  strategy_type?: string;
+  direction?: string;
+  entry_conditions?: Condition[];
+  exit_config?: ExitConfig;
+  instruments?: string[];
 }
 
 interface DiscoverySnapshot {
@@ -1490,6 +1496,35 @@ const CreateScanner: React.FC = () => {
                       <span>DD: {Number(item.max_drawdown_pct).toFixed(2)}%</span>
                       <span>Trades: {formatNumber(item.total_trades ?? 0)}</span>
                     </div>
+                    {item.entry_conditions && item.entry_conditions.length > 0 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedId(null);
+                          localStorage.removeItem(LAST_SELECTED_SCANNER_STRATEGY_KEY);
+                          setEditorName(item.name);
+                          setEditorDescription(`Discovered strategy | Score: ${Number(item.score).toFixed(2)} | Return: ${Number(item.annual_return_pct).toFixed(2)}%`);
+                          setEditorType(item.strategy_type || 'Equity Swing');
+                          setEditorDirection((item.direction as 'BUY' | 'SELL') || 'BUY');
+                          setEditorTimeframe(item.timeframe || '1 Hour');
+                          setEditorUniverse(item.universe || 'NIFTY50');
+                          setSelectedStocks(item.instruments || []);
+                          setEditorConditions([...(item.entry_conditions || [])]);
+                          setEditorExit({ ...DEFAULT_EXIT_CONFIG, ...(item.exit_config || {}) });
+                          setEditorAutoScan(false);
+                          setEditorAutoQty(10000);
+                          setEditing(true);
+                          setScanResult(null);
+                          setBacktestResult(null);
+                          setShowBacktestPanel(false);
+                          setExplanation(null);
+                          showToast('success', `Loaded "${item.name}" — click Save to create`);
+                        }}
+                        className="mt-2 w-full px-2 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold rounded-lg flex items-center justify-center gap-1 transition"
+                      >
+                        <Download className="w-3 h-3" /> Load & Save as Strategy
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
