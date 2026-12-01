@@ -754,7 +754,7 @@ const CreateScanner: React.FC = () => {
       setBacktestResult(null);
       setShowBacktestPanel(false);
     }
-  }, []);
+  }, [loadOpenPositions]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -1119,14 +1119,14 @@ const CreateScanner: React.FC = () => {
 
   // ── Save strategy ─────────────────────────────────────────────────────
 
-  const saveStrategy = async () => {
+  const saveStrategy = async (): Promise<boolean> => {
     if (!editorName.trim()) {
       showToast('error', 'Strategy name is required');
-      return;
+      return false;
     }
     if (editorConditions.length === 0) {
       showToast('error', 'At least one entry condition is required');
-      return;
+      return false;
     }
     setSaving(true);
     try {
@@ -1153,9 +1153,11 @@ const CreateScanner: React.FC = () => {
         showToast('success', 'Strategy created');
       }
       await loadData();
+      return true;
     } catch (err: any) {
       const msg = err?.response?.data?.detail || 'Failed to save';
       showToast('error', msg);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -1312,7 +1314,8 @@ const CreateScanner: React.FC = () => {
       const newState = !editorAutoScan;
       if (newState) {
         // Save first so backend has latest conditions
-        await saveStrategy();
+        const saved = await saveStrategy();
+        if (!saved) return;
         await api.post(`/condition-scanner/scheduler/start/${selectedId}`);
         showToast('success', `Auto-scan enabled — scanning every ${editorTimeframe}`);
       } else {
@@ -2412,7 +2415,7 @@ const CreateScanner: React.FC = () => {
                     Save
                   </button>
                   <button
-                    onClick={async () => { await saveStrategy(); await runScan(); }}
+                    onClick={async () => { const ok = await saveStrategy(); if (ok) await runScan(); }}
                     disabled={saving || scanning || !selectedId}
                     className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl flex items-center gap-2 transition disabled:opacity-50"
                   >
@@ -2420,7 +2423,7 @@ const CreateScanner: React.FC = () => {
                     {editorAutoScan ? 'Scan & Execute' : 'Scan'}
                   </button>
                   <button
-                    onClick={() => { saveStrategy().then(() => runBacktest()); }}
+                    onClick={() => { saveStrategy().then(ok => { if (ok) runBacktest(); }); }}
                     disabled={saving || backtesting || !selectedId}
                     className="px-6 py-3 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-xl flex items-center gap-2 transition disabled:opacity-50"
                   >

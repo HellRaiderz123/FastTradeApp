@@ -28,8 +28,9 @@ from datetime import datetime, date as dt_date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import desc
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.execution.mode import get_execution_mode, is_paper_mode, is_live_mode
@@ -86,12 +87,54 @@ def get_db():
 
 # ── Pydantic schemas ────────────────────────────────────────────────────────
 
+_VALID_INDICATORS = {
+    "SMA", "EMA", "TEMA", "DEMA", "WMA", "RSI", "STOCHASTIC", "STOCH",
+    "MACD", "ADX", "BB", "BOLLINGER", "ATR", "CLOSE", "PRICE", "VOLUME",
+    "VOL", "MOVING_AVERAGE", "MA", "CCI", "ROC", "WILLIAMS_R", "WILLIAMSR",
+    "WILLR", "OBV", "VWAP", "SUPERTREND",
+}
+_VALID_COMPARATORS = {
+    "crosses_above", "crosses_below", "higher_than", "lower_than",
+    "equal_to", "between", "above", "below",
+}
+
+
 class Condition(BaseModel):
     """Single condition row:  If/And  INDICATOR(params) COMPARATOR VALUE"""
     indicator: str          # e.g. "TEMA", "Stochastic", "RSI", "ADX", "EMA", "SMA", "MACD", "BB"
     params: Dict[str, Any]  # e.g. {"source": "close", "period": 50, "offset": 0}
     comparator: str         # "crosses_above", "crosses_below", "higher_than", "lower_than"
     value: str              # target: a number ("20") or another indicator ref like "Close(0)"
+
+    @field_validator("indicator")
+    @classmethod
+    def validate_indicator(cls, v: str) -> str:
+        if v.upper() not in _VALID_INDICATORS:
+            raise ValueError(f"Unknown indicator '{v}'. Allowed: {sorted(_VALID_INDICATORS)}")
+        return v
+
+    @field_validator("comparator")
+    @classmethod
+    def validate_comparator(cls, v: str) -> str:
+        if v not in _VALID_COMPARATORS:
+            raise ValueError(f"Unknown comparator '{v}'. Allowed: {sorted(_VALID_COMPARATORS)}")
+        return v
+
+    @field_validator("value")
+    @classmethod
+    def validate_between_value(cls, v: str, info: Any) -> str:
+        # Eagerly validate 'between' format so it fails at save time, not scan time
+        comparator = (info.data or {}).get("comparator", "")
+        if comparator == "between":
+            parts = v.split(",")
+            if len(parts) != 2:
+                raise ValueError("'between' value must be 'lo,hi' e.g. '30,70'")
+            try:
+                float(parts[0].strip())
+                float(parts[1].strip())
+            except ValueError:
+                raise ValueError("'between' lo and hi must be numbers e.g. '30,70'")
+        return v
 
 class ExitConfig(BaseModel):
     sl_pct: float = 5.0
@@ -110,6 +153,7 @@ class ExitConfig(BaseModel):
     walk_forward_enabled: bool = False
     walk_forward_windows: int = 3
     walk_forward_train_pct: float = 67.0
+    cooldown_bars: int = 0  # Min bars between trades per symbol (0 = auto based on timeframe)
 
 class StrategyCreate(BaseModel):
     name: str
@@ -119,11 +163,11 @@ class StrategyCreate(BaseModel):
     timeframe: str = "1 Hour"             # 1 Min, 5 Min, 15 Min, 1 Hour, Day
     instruments: List[str] = []           # empty = scan universe
     universe: str = "NIFTY50"
-    entry_conditions: List[Condition]
+    entry_conditions: List[Condition] = Field(..., min_length=1, max_length=8)
     exit_config: ExitConfig = ExitConfig()
     is_active: bool = True
     auto_scan_enabled: bool = False
-    auto_amount: float = 10000.0  # ₹ amount per trade; qty = floor(amount / price)
+    auto_amount: float = Field(default=10000.0, ge=100.0, le=10_000_000.0)
 
 class StrategyUpdate(BaseModel):
     name: Optional[str] = None
@@ -133,11 +177,11 @@ class StrategyUpdate(BaseModel):
     timeframe: Optional[str] = None
     instruments: Optional[List[str]] = None
     universe: Optional[str] = None
-    entry_conditions: Optional[List[Condition]] = None
+    entry_conditions: Optional[List[Condition]] = Field(default=None, max_length=8)
     exit_config: Optional[ExitConfig] = None
     is_active: Optional[bool] = None
     auto_scan_enabled: Optional[bool] = None
-    auto_amount: Optional[float] = None
+    auto_amount: Optional[float] = Field(default=None, ge=100.0, le=10_000_000.0)
 
 
 # ── DB-backed strategy helpers ─────────────────────────────────────────────
@@ -525,6 +569,7 @@ def _resolve_value(
         pass
 
     # Indicator reference with period: e.g. "EMA(50)", "SMA(20)", "DEMA(26)", "ATR(14)", "CCI(20)", "ROC(10)"
+    # Note: unrecognised expressions fall through to the final None return below
     _PERIOD_INDICATORS = (
         "DEMA", "TEMA", "EMA", "SMA", "WMA", "RSI", "ADX", "ATR", "CCI", "ROC",
         "WILLIAMS_R", "WILLIAMSR", "WILLR", "VWAP", "MOVING_AVERAGE", "MA",
@@ -600,6 +645,7 @@ def _resolve_value(
     if vu.startswith("LOW"):
         return lows[-1] if lows else None
 
+    logger.warning("_resolve_value: unrecognised expression '%s' — condition will not fire", value_str)
     return None
 
 
@@ -1377,9 +1423,6 @@ async def install_prebuilt(key: str, db: Session = Depends(get_db)):
     if not template:
         raise HTTPException(status_code=404, detail=f"Pre-built strategy '{key}' not found")
 
-    if db.query(ConditionStrategy).filter_by(name=template["name"]).first():
-        raise HTTPException(status_code=409, detail=f"Strategy '{template['name']}' already exists")
-
     row = ConditionStrategy(
         name=template["name"],
         description=template["description"],
@@ -1395,7 +1438,11 @@ async def install_prebuilt(key: str, db: Session = Depends(get_db)):
         auto_amount=10000.0,
     )
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Strategy '{template['name']}' already exists")
     db.refresh(row)
     return {"message": f"Installed '{template['name']}'", "strategy": row.to_dict()}
 
@@ -1403,9 +1450,6 @@ async def install_prebuilt(key: str, db: Session = Depends(get_db)):
 @router.post("/strategies")
 async def create_strategy(data: StrategyCreate, db: Session = Depends(get_db)):
     """Create a new condition-based strategy."""
-    if db.query(ConditionStrategy).filter_by(name=data.name).first():
-        raise HTTPException(status_code=409, detail=f"Strategy '{data.name}' already exists")
-
     row = ConditionStrategy(
         name=data.name,
         description=data.description,
@@ -1421,7 +1465,11 @@ async def create_strategy(data: StrategyCreate, db: Session = Depends(get_db)):
         auto_amount=data.auto_amount,
     )
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Strategy '{data.name}' already exists")
     db.refresh(row)
     return {"message": "Strategy created", "strategy": row.to_dict()}
 
@@ -1685,6 +1733,7 @@ async def scan_strategy(
                 auto_executed += 1
             except Exception as exec_err:
                 logger.error("Auto execute on scan failed for %s: %s", signal.get("symbol"), exec_err)
+                auto_skipped += 1
 
     return {
         "strategy_id": strategy_id,
@@ -1699,6 +1748,7 @@ async def scan_strategy(
         "auto_execute_requested": auto_execute_requested,
         "auto_executed": auto_executed,
         "auto_execute_skipped": auto_skipped,
+        "auto_execute_failed": auto_skipped,
         "timestamp": datetime.now().isoformat(),
     }
 
@@ -2039,8 +2089,12 @@ TIMEFRAME_CANDLE_MAP = {
 
 # IST market close time for intraday square-off (15:15 IST = 09:45 UTC)
 # Zerodha MIS auto-squares at 15:15-15:20 IST
-INTRADAY_SQUAREOFF_HOUR = 15
-INTRADAY_SQUAREOFF_MINUTE = 15
+# Store in UTC for comparison with DB timestamps
+INTRADAY_SQUAREOFF_HOUR_UTC = 9   # 15:15 IST = 09:45 UTC
+INTRADAY_SQUAREOFF_MINUTE_UTC = 45
+# Also define the last valid entry time (no new entries after 15:00 IST = 09:30 UTC)
+INTRADAY_LAST_ENTRY_HOUR_UTC = 9
+INTRADAY_LAST_ENTRY_MINUTE_UTC = 30
 
 AUTO_HTF_TIMEFRAME_MAP = {
     "1 Min": "5 Min",
@@ -2377,6 +2431,22 @@ def _backtest_symbol(
     entry_position_sizing = "FIXED"
     entry_htf_confirmed = not require_htf_confirm
     entry_raw_price = 0.0
+    last_exit_bar_idx: Optional[int] = None  # Track last exit for cooldown
+    
+    # Cooldown: minimum bars between trades (prevents rapid re-entry)
+    # For intraday 15-min: 4 bars = 1 hour cooldown
+    # For daily: 3 bars = 3 days cooldown
+    min_bars_between_trades = int(exit_config.get("cooldown_bars", 0) or 0)
+    if min_bars_between_trades == 0:
+        # Auto-set sensible defaults based on timeframe
+        min_bars_between_trades = {
+            "1 Min": 15,   # 15 min cooldown
+            "5 Min": 6,    # 30 min cooldown  
+            "15 Min": 4,   # 1 hour cooldown
+            "1 Hour": 2,   # 2 hour cooldown
+            "Day": 1,      # 1 day cooldown (next day re-entry allowed)
+            "Week": 0,     # No cooldown for weekly
+        }.get(timeframe, 2)
     
     # Intraday square-off: for Equity Intraday strategies, force exit at 15:15 IST
     is_intraday_strategy = strategy_type == "Equity Intraday"
@@ -2388,12 +2458,19 @@ def _backtest_symbol(
         bar_high = float(getattr(c, "high", c.close) or c.close)
         bar_low = float(getattr(c, "low", c.close) or c.close)
         
-        # Check for intraday square-off time (15:15 IST)
+        # Check for intraday square-off time (15:15 IST = 09:45 UTC)
         bar_ts = getattr(c, date_attr)
         is_squareoff_bar = False
+        is_past_last_entry_time = False
         if is_intraday_strategy and hasattr(bar_ts, 'hour'):
-            if bar_ts.hour >= INTRADAY_SQUAREOFF_HOUR and bar_ts.minute >= INTRADAY_SQUAREOFF_MINUTE:
+            # Compare in UTC (DB stores UTC timestamps)
+            bar_minutes_utc = bar_ts.hour * 60 + bar_ts.minute
+            squareoff_minutes_utc = INTRADAY_SQUAREOFF_HOUR_UTC * 60 + INTRADAY_SQUAREOFF_MINUTE_UTC
+            last_entry_minutes_utc = INTRADAY_LAST_ENTRY_HOUR_UTC * 60 + INTRADAY_LAST_ENTRY_MINUTE_UTC
+            if bar_minutes_utc >= squareoff_minutes_utc:
                 is_squareoff_bar = True
+            if bar_minutes_utc >= last_entry_minutes_utc:
+                is_past_last_entry_time = True
 
         closes = [float(x.close) for x in candles[:i + 1]]
         highs = [float(x.high) for x in candles[:i + 1]]
@@ -2512,6 +2589,7 @@ def _backtest_symbol(
                     "htf_timeframe": resolved_htf_timeframe,
                 })
                 in_trade = False
+                last_exit_bar_idx = i  # Track for cooldown
                 continue
 
         if not in_trade:
@@ -2533,8 +2611,40 @@ def _backtest_symbol(
 
             # Enter on the next bar open after the signal bar closes.
             if all_met and i + 1 < len(candles):
+                # Cooldown check: don't re-enter too soon after last exit
+                if last_exit_bar_idx is not None and min_bars_between_trades > 0:
+                    bars_since_exit = i - last_exit_bar_idx
+                    if bars_since_exit < min_bars_between_trades:
+                        continue  # Still in cooldown period
+                
+                # For intraday strategies, don't enter after 15:00 IST (09:30 UTC)
+                if is_intraday_strategy and is_past_last_entry_time:
+                    continue  # Skip entry - too close to market close
+                
                 next_bar = candles[i + 1]
                 next_open = float(getattr(next_bar, "open", next_bar.close) or next_bar.close)
+                next_low = float(getattr(next_bar, "low", next_bar.close) or next_bar.close)
+                next_high = float(getattr(next_bar, "high", next_bar.close) or next_bar.close)
+                
+                # Skip entry if the entry bar would immediately hit SL (gap down/up scenario)
+                # This prevents 0-bar SL exits which are unrealistic
+                if direction == "BUY" and sl_pct > 0:
+                    sl_level = next_open * (1 - sl_pct)
+                    if next_low <= sl_level:
+                        continue  # Skip this entry - would hit SL immediately
+                elif direction == "SELL" and sl_pct > 0:
+                    sl_level = next_open * (1 + sl_pct)
+                    if next_high >= sl_level:
+                        continue  # Skip this entry - would hit SL immediately
+                
+                # For intraday, also check if the next bar itself is at/after square-off time
+                if is_intraday_strategy and hasattr(getattr(next_bar, date_attr), 'hour'):
+                    next_bar_ts = getattr(next_bar, date_attr)
+                    next_bar_minutes_utc = next_bar_ts.hour * 60 + next_bar_ts.minute
+                    squareoff_minutes_utc = INTRADAY_SQUAREOFF_HOUR_UTC * 60 + INTRADAY_SQUAREOFF_MINUTE_UTC
+                    if next_bar_minutes_utc >= squareoff_minutes_utc:
+                        continue  # Skip entry - would be at square-off time
+                
                 atr_value = TechnicalIndicators.calculate_atr(highs, lows, closes, atr_period) if len(closes) >= atr_period else None
                 sizing = _recommended_position_size(
                     entry_price=next_open,
