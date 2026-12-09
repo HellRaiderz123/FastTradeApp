@@ -672,13 +672,16 @@ def start_auto_exit_scheduler():
         logger.warning("Cannot start auto-exit scheduler: main scheduler not running")
         return
     
-    # Run every 10 seconds, but only during market hours (9:15 AM - 3:30 PM IST)
+    # Run every 10 seconds during market hours (9:00 AM - 3:30 PM IST).
+    # hour="9-15" only fires up to 15:59 but we need 15:30; the job itself
+    # is a no-op outside 9:15-15:30 so extending to hour="9-15" is fine —
+    # the extra 30 min (15:30-15:59) is harmless (positions already squared off).
     scheduler.add_job(
         func=_auto_exit_check,
         trigger="cron",
         day_of_week="mon-fri",
-        hour="9-15",  # 9 AM to 3 PM
-        second="*/10",  # Every 10 seconds
+        hour="9-15",  # covers 9:00-15:59; market closes 15:30
+        second="*/10",
         id="auto_exit_job",
         replace_existing=True,
         max_instances=1,
@@ -1122,13 +1125,13 @@ def start_strategy_decay_scheduler():
         trigger="cron",
         day_of_week="mon-fri",
         hour=16,
-        minute=30,
+        minute=45,
         id="strategy_decay_job",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
     )
-    logger.info("Strategy decay scheduler started (Mon-Fri at 4:30 PM IST)")
+    logger.info("Strategy decay scheduler started (Mon-Fri at 4:45 PM IST)")
 
 
 def start_strategy_discovery_scheduler():
@@ -1142,13 +1145,13 @@ def start_strategy_discovery_scheduler():
         trigger="cron",
         day_of_week="mon-fri",
         hour=16,
-        minute=15,
+        minute=30,
         id="strategy_discovery_job",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
     )
-    logger.info("Strategy discovery scheduler started (Mon-Fri at 4:15 PM IST)")
+    logger.info("Strategy discovery scheduler started (Mon-Fri at 4:30 PM IST)")
 
 
 def start_neon_sync_scheduler():

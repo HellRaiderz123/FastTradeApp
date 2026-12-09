@@ -231,13 +231,13 @@ def _schedule_ai_outcome_evaluation() -> None:
             _run_outcome_evaluation,
             trigger="cron",
             day_of_week="mon-fri",
-            hour=16,
-            minute=45,
+            hour=17,
+            minute=0,
             timezone="Asia/Kolkata",
             id="ai_outcome_evaluator",
             replace_existing=True,
         )
-        logger.info("✅ AI outcome evaluator scheduled (daily)")
+        logger.info("✅ AI outcome evaluator scheduled (daily Mon-Fri at 5:00 PM IST)")
     except Exception as e:
         logger.warning("⚠️ AI outcome evaluator scheduler failed: %s", e)
 
