@@ -471,18 +471,52 @@ def _calculate_vwap(closes: List[float], highs: List[float], lows: List[float], 
 
 
 def _calculate_supertrend(closes: List[float], highs: List[float], lows: List[float], period: int, multiplier: float) -> Optional[float]:
-    """
-    Simplified Supertrend — returns +1 if price is above the lower band (bullish)
-    or -1 if below (bearish). Use comparator 'higher_than 0' for buy signals.
-    """
-    if len(closes) < period + 1:
+    """Return the standard Supertrend direction: +1 bullish, -1 bearish."""
+    if period <= 0 or len(closes) < period + 2:
         return None
-    atr = TechnicalIndicators.calculate_atr(highs, lows, closes, period)
-    if atr is None:
-        return None
-    mid = (highs[-1] + lows[-1]) / 2
-    lower = mid - multiplier * atr
-    return 1.0 if closes[-1] > lower else -1.0
+
+    true_ranges = [
+        max(
+            highs[index] - lows[index],
+            abs(highs[index] - closes[index - 1]),
+            abs(lows[index] - closes[index - 1]),
+        )
+        for index in range(1, len(closes))
+    ]
+    atr = sum(true_ranges[:period]) / period
+    seed_index = period
+    midpoint = (highs[seed_index] + lows[seed_index]) / 2
+    final_upper = midpoint + multiplier * atr
+    final_lower = midpoint - multiplier * atr
+    direction = -1.0
+    previous_close = closes[seed_index]
+
+    for index in range(seed_index + 1, len(closes)):
+        atr = ((atr * (period - 1)) + true_ranges[index - 1]) / period
+        midpoint = (highs[index] + lows[index]) / 2
+        basic_upper = midpoint + multiplier * atr
+        basic_lower = midpoint - multiplier * atr
+        current_upper = (
+            basic_upper
+            if basic_upper < final_upper or previous_close > final_upper
+            else final_upper
+        )
+        current_lower = (
+            basic_lower
+            if basic_lower > final_lower or previous_close < final_lower
+            else final_lower
+        )
+
+        if direction < 0 and closes[index] > current_upper:
+            direction = 1.0
+        elif direction > 0 and closes[index] < current_lower:
+            direction = -1.0
+
+        final_upper = current_upper
+        final_lower = current_lower
+        previous_close = closes[index]
+
+    return direction
 
 
 def _calculate_tema(prices: List[float], period: int) -> Optional[float]:

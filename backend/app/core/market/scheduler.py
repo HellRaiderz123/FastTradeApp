@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # ONE global scheduler
 scheduler = BackgroundScheduler(timezone="Asia/Kolkata")
 
-_DISCOVERY_DEFAULT_TIMEFRAMES = ("Day", "1 Hour", "15 Min")
+_DISCOVERY_DEFAULT_TIMEFRAMES = ("Day", "1 Hour")
 
 
 def _discovery_state_path() -> Path:
@@ -850,7 +850,7 @@ def _strategy_discovery_job():
     universe = os.getenv("STRATEGY_DISCOVERY_UNIVERSE", "NIFTY50").strip() or "NIFTY50"
     timeframes = _discovery_timeframes()
     max_candidates = max(int(os.getenv("STRATEGY_DISCOVERY_MAX_CANDIDATES", "500") or 500), 50)
-    batch_size = max(int(os.getenv("STRATEGY_DISCOVERY_BATCH_SIZE", "50") or 50), 1)
+    batch_size = max(int(os.getenv("STRATEGY_DISCOVERY_BATCH_SIZE", "200") or 200), 1)
     top_n = max(int(os.getenv("STRATEGY_DISCOVERY_TOP_N", "5") or 5), 1)
     min_score = float(os.getenv("STRATEGY_DISCOVERY_MIN_SCORE", "30") or 30)
     min_annual_return = float(os.getenv("STRATEGY_DISCOVERY_MIN_ANNUAL_RETURN", "8") or 8)
@@ -1116,7 +1116,7 @@ def _strategy_decay_job():
 
 
 def start_strategy_decay_scheduler():
-    """Run strategy decay check daily at 4:30 PM IST (after discovery at 4:15)."""
+    """Run strategy decay check daily at 4:45 PM IST (after discovery at 4:30)."""
     if not scheduler.running:
         logger.warning("Cannot start strategy decay scheduler: main scheduler not running")
         return
@@ -1135,7 +1135,7 @@ def start_strategy_decay_scheduler():
 
 
 def start_strategy_discovery_scheduler():
-    """Run batched strategy discovery daily at 4:15 PM IST (after candles + VIX are updated)."""
+    """Run batched strategy discovery daily at 4:30 PM IST (after candles + VIX are updated)."""
     if not scheduler.running:
         logger.warning("Cannot start strategy discovery scheduler: main scheduler not running")
         return

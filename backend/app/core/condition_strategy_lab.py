@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import deepcopy
+from itertools import product
 from typing import Any, Dict, List
 
 
@@ -159,494 +160,114 @@ def generate_candidate_strategies(
     universe: str = "NIFTY50",
     max_candidates: int = 120,
 ) -> List[Dict[str, Any]]:
-    """Generate a deterministic grid of condition-scanner candidates."""
-    candidates: List[Dict[str, Any]] = []
-    seen_names = set()
+    """Generate a stratified grid around Supertrend, TEMA, RSI, ADX, volume and exits."""
+    if max_candidates <= 0:
+        return []
 
-    def add_candidate(candidate: Dict[str, Any]) -> None:
-        name = candidate["name"]
-        if name in seen_names:
-            return
-        seen_names.add(name)
-        candidates.append(candidate)
-
-    buy_exit = _default_exit_config(timeframe, style="trend")
-    sell_exit = _default_exit_config(timeframe, style="trend")
-    mean_reversion_exit = _default_exit_config(timeframe, style="mean_reversion")
-    breakout_exit = _default_exit_config(timeframe, style="breakout")
-    position_exit = _default_exit_config(timeframe, style="position")
-
-    for fast in (5, 9, 12):
-        for slow in (20, 21, 34, 50):
-            if fast >= slow:
-                continue
-            for rsi_floor in (45, 50, 55):
-                for adx_floor in (18, 22, 25):
-                    add_candidate(
-                        _base_strategy(
-                            name=f"LAB EMA Trend Buy {fast}-{slow} RSI{rsi_floor} ADX{adx_floor} {timeframe}",
-                            description="Generated trend-following long strategy using EMA trend, RSI strength, and ADX confirmation.",
-                            direction="BUY",
-                            timeframe=timeframe,
-                            universe=universe,
-                            entry_conditions=[
-                                {"indicator": "EMA", "params": {"period": fast}, "comparator": "lower_than", "value": "Close(0)"},
-                                {"indicator": "EMA", "params": {"period": slow}, "comparator": "lower_than", "value": "Close(0)"},
-                                {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": str(rsi_floor)},
-                                {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                            ],
-                            exit_config=buy_exit,
-                        )
-                    )
-                    add_candidate(
-                        _base_strategy(
-                            name=f"LAB EMA Trend Sell {fast}-{slow} RSI{100 - rsi_floor} ADX{adx_floor} {timeframe}",
-                            description="Generated trend-following short strategy using EMA weakness, RSI softness, and ADX confirmation.",
-                            direction="SELL",
-                            timeframe=timeframe,
-                            universe=universe,
-                            entry_conditions=[
-                                {"indicator": "EMA", "params": {"period": fast}, "comparator": "higher_than", "value": "Close(0)"},
-                                {"indicator": "EMA", "params": {"period": slow}, "comparator": "higher_than", "value": "Close(0)"},
-                                {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": str(100 - rsi_floor)},
-                                {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                            ],
-                            exit_config=sell_exit,
-                        )
-                    )
-
-    for oversold in (25, 30, 35):
-        for ema_period in (20, 34, 50):
-            for tp in (5, 8):
-                add_candidate(
-                    _base_strategy(
-                        name=f"LAB RSI Rebound Buy {oversold} EMA{ema_period} TP{tp} {timeframe}",
-                        description="Generated mean-reversion long strategy using RSI rebound and EMA trend filter.",
-                        direction="BUY",
-                        timeframe=timeframe,
-                        universe=universe,
-                        entry_conditions=[
-                            {"indicator": "RSI", "params": {"period": 14}, "comparator": "crosses_above", "value": str(oversold)},
-                            {"indicator": "EMA", "params": {"period": ema_period}, "comparator": "lower_than", "value": "Close(0)"},
-                        ],
-                        exit_config={**mean_reversion_exit, "tp_pct": float(tp)},
-                    )
-                )
-                add_candidate(
-                    _base_strategy(
-                        name=f"LAB RSI Fade Sell {100 - oversold} EMA{ema_period} TP{tp} {timeframe}",
-                        description="Generated mean-reversion short strategy using RSI fade from overbought and EMA weakness filter.",
-                        direction="SELL",
-                        timeframe=timeframe,
-                        universe=universe,
-                        entry_conditions=[
-                            {"indicator": "RSI", "params": {"period": 14}, "comparator": "crosses_below", "value": str(100 - oversold)},
-                            {"indicator": "EMA", "params": {"period": ema_period}, "comparator": "higher_than", "value": "Close(0)"},
-                        ],
-                        exit_config={**mean_reversion_exit, "tp_pct": float(tp)},
-                    )
-                )
-
-    for adx_floor in (18, 22, 25):
-        for rsi_floor in (45, 50, 55):
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB MACD Breakout Buy RSI{rsi_floor} ADX{adx_floor} {timeframe}",
-                    description="Generated breakout long strategy using MACD histogram with RSI and ADX confirmation.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "crosses_above", "value": "0"},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": str(rsi_floor)},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                    ],
-                    exit_config=buy_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB MACD Breakdown Sell RSI{100 - rsi_floor} ADX{adx_floor} {timeframe}",
-                    description="Generated breakout short strategy using MACD histogram with RSI and ADX confirmation.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "crosses_below", "value": "0"},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": str(100 - rsi_floor)},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                    ],
-                    exit_config=sell_exit,
-                )
-            )
-
-    for rsi_floor in (50, 55, 60):
-        for adx_floor in (16, 20, 24):
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB RSI Regime Buy RSI{rsi_floor} ADX{adx_floor} {timeframe}",
-                    description="Generated momentum strategy using RSI regime strength with MACD confirmation.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": str(rsi_floor)},
-                        {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "higher_than", "value": "0"},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                    ],
-                    exit_config=breakout_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB RSI Regime Sell RSI{100 - rsi_floor} ADX{adx_floor} {timeframe}",
-                    description="Generated momentum short strategy using RSI weakness with MACD confirmation.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": str(100 - rsi_floor)},
-                        {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "lower_than", "value": "0"},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                    ],
-                    exit_config=breakout_exit,
-                )
-            )
-
-    for stoch in (20, 25, 30):
-        for ema_period in (21, 34, 50):
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB STOCH Pullback Buy K{stoch} EMA{ema_period} {timeframe}",
-                    description="Generated trend-pullback strategy using Stochastic rebound inside EMA uptrend.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "STOCHASTIC", "params": {"k_period": 14, "d_period": 3, "smoothing": "%k"}, "comparator": "crosses_above", "value": str(stoch)},
-                        {"indicator": "EMA", "params": {"period": ema_period}, "comparator": "lower_than", "value": "Close(0)"},
-                    ],
-                    exit_config=mean_reversion_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB STOCH Pullback Sell K{100 - stoch} EMA{ema_period} {timeframe}",
-                    description="Generated trend-pullback short strategy using Stochastic fade inside EMA downtrend.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "STOCHASTIC", "params": {"k_period": 14, "d_period": 3, "smoothing": "%k"}, "comparator": "crosses_below", "value": str(100 - stoch)},
-                        {"indicator": "EMA", "params": {"period": ema_period}, "comparator": "higher_than", "value": "Close(0)"},
-                    ],
-                    exit_config=mean_reversion_exit,
-                )
-            )
-
-    for pb in (0.7, 0.8, 0.9):
-        for adx_floor in (16, 20, 24):
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB BB Momentum Buy PB{pb} ADX{adx_floor} {timeframe}",
-                    description="Generated volatility-momentum strategy using Bollinger %B breakout with ADX filter.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "BB", "params": {"period": 20, "std_dev": 2.0, "band": "percent_b"}, "comparator": "crosses_above", "value": str(pb)},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                    ],
-                    exit_config=breakout_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB BB Momentum Sell PB{round(1 - pb, 1)} ADX{adx_floor} {timeframe}",
-                    description="Generated volatility-momentum short strategy using Bollinger %B breakdown with ADX filter.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "BB", "params": {"period": 20, "std_dev": 2.0, "band": "percent_b"}, "comparator": "crosses_below", "value": str(round(1 - pb, 1))},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": str(adx_floor)},
-                    ],
-                    exit_config=breakout_exit,
-                )
-            )
-
-    for rsi in (45, 50, 55):
-        for sma_period in (100, 150, 200):
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB SMA Position Buy SMA{sma_period} RSI{rsi} {timeframe}",
-                    description="Generated position strategy using long-term SMA structure with RSI confirmation.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "SMA", "params": {"period": sma_period}, "comparator": "lower_than", "value": "Close(0)"},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": str(rsi)},
-                    ],
-                    exit_config=position_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB SMA Position Sell SMA{sma_period} RSI{100 - rsi} {timeframe}",
-                    description="Generated position short strategy using long-term SMA weakness with RSI confirmation.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "SMA", "params": {"period": sma_period}, "comparator": "higher_than", "value": "Close(0)"},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": str(100 - rsi)},
-                    ],
-                    exit_config=position_exit,
-                )
-            )
-
-    for fast in (20, 34):
-        for slow in (50, 89):
-            if fast >= slow:
-                continue
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB SMA Cross Buy {fast}-{slow} {timeframe}",
-                    description="Generated crossover strategy using dual SMAs for trend entry.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "SMA", "params": {"period": fast}, "comparator": "lower_than", "value": "Close(0)"},
-                        {"indicator": "SMA", "params": {"period": slow}, "comparator": "lower_than", "value": "Close(0)"},
-                        {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "higher_than", "value": "0"},
-                    ],
-                    exit_config=position_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB SMA Cross Sell {fast}-{slow} {timeframe}",
-                    description="Generated crossover short strategy using dual SMAs for trend entry.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "SMA", "params": {"period": fast}, "comparator": "higher_than", "value": "Close(0)"},
-                        {"indicator": "SMA", "params": {"period": slow}, "comparator": "higher_than", "value": "Close(0)"},
-                        {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "lower_than", "value": "0"},
-                    ],
-                    exit_config=position_exit,
-                )
-            )
-
-    for fast in (9, 12):
-        for slow in (34, 50):
-            if fast >= slow:
-                continue
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB WMA Trend Buy {fast}-{slow} {timeframe}",
-                    description="Generated trend strategy using WMA alignment and RSI confirmation.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "WMA", "params": {"period": fast}, "comparator": "lower_than", "value": "Close(0)"},
-                        {"indicator": "WMA", "params": {"period": slow}, "comparator": "lower_than", "value": "Close(0)"},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": "52"},
-                    ],
-                    exit_config=buy_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB WMA Trend Sell {fast}-{slow} {timeframe}",
-                    description="Generated trend short strategy using WMA alignment and RSI confirmation.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "WMA", "params": {"period": fast}, "comparator": "higher_than", "value": "Close(0)"},
-                        {"indicator": "WMA", "params": {"period": slow}, "comparator": "higher_than", "value": "Close(0)"},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": "48"},
-                    ],
-                    exit_config=sell_exit,
-                )
-            )
-
-    for dema in (20, 34):
-        for tema in (20, 34):
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB DEMA TEMA Buy D{dema} T{tema} {timeframe}",
-                    description="Generated trend strategy using DEMA/TEMA alignment with ADX confirmation.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "DEMA", "params": {"period": dema}, "comparator": "lower_than", "value": "Close(0)"},
-                        {"indicator": "TEMA", "params": {"period": tema}, "comparator": "lower_than", "value": "Close(0)"},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": "20"},
-                    ],
-                    exit_config=buy_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB DEMA TEMA Sell D{dema} T{tema} {timeframe}",
-                    description="Generated trend short strategy using DEMA/TEMA alignment with ADX confirmation.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "DEMA", "params": {"period": dema}, "comparator": "higher_than", "value": "Close(0)"},
-                        {"indicator": "TEMA", "params": {"period": tema}, "comparator": "higher_than", "value": "Close(0)"},
-                        {"indicator": "ADX", "params": {"period": 14}, "comparator": "higher_than", "value": "20"},
-                    ],
-                    exit_config=sell_exit,
-                )
-            )
-
-    for upper_pb in (0.82, 0.88):
-        for lower_pb in (0.18, 0.12):
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB BB MeanRev Buy PB{lower_pb} {timeframe}",
-                    description="Generated mean-reversion long strategy using Bollinger %B oversold rebound.",
-                    direction="BUY",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "BB", "params": {"period": 20, "std_dev": 2.0, "band": "percent_b"}, "comparator": "crosses_above", "value": str(lower_pb)},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": "40"},
-                    ],
-                    exit_config=mean_reversion_exit,
-                )
-            )
-            add_candidate(
-                _base_strategy(
-                    name=f"LAB BB MeanRev Sell PB{upper_pb} {timeframe}",
-                    description="Generated mean-reversion short strategy using Bollinger %B overbought fade.",
-                    direction="SELL",
-                    timeframe=timeframe,
-                    universe=universe,
-                    entry_conditions=[
-                        {"indicator": "BB", "params": {"period": 20, "std_dev": 2.0, "band": "percent_b"}, "comparator": "crosses_below", "value": str(upper_pb)},
-                        {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": "60"},
-                    ],
-                    exit_config=mean_reversion_exit,
-                )
-            )
-
-    for k_level in (20, 30):
-        add_candidate(
-            _base_strategy(
-                name=f"LAB STOCH MACD Buy K{k_level} {timeframe}",
-                description="Generated momentum strategy using Stochastic rebound and MACD histogram confirmation.",
-                direction="BUY",
-                timeframe=timeframe,
-                universe=universe,
-                entry_conditions=[
-                    {"indicator": "STOCHASTIC", "params": {"k_period": 14, "d_period": 3, "smoothing": "%k"}, "comparator": "crosses_above", "value": str(k_level)},
-                    {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "higher_than", "value": "0"},
-                ],
-                exit_config=breakout_exit,
-            )
+    timeframe = timeframe if timeframe in _TIMEFRAME_PROFILES else "1 Hour"
+    supertrend_periods = (7, 10, 14)
+    supertrend_multipliers = (2.0, 2.5, 3.0)
+    tema_periods = (14, 21, 34) if timeframe == "Day" else (9, 14, 21)
+    rsi_floors = (50, 55, 60)
+    adx_floors = (18, 22, 25)
+    volume_floors = _volume_breakout_floors(timeframe)
+    exit_grids = {
+        "Day": ((2.0, 3.0, 4.0), (5.0, 8.0, 10.0, 12.0)),
+        "1 Hour": ((1.0, 1.5, 2.0), (2.0, 3.0, 4.0, 5.0, 6.0)),
+        "15 Min": ((0.8, 1.0, 1.5), (1.5, 2.5, 3.5, 4.5)),
+        "5 Min": ((0.5, 0.75, 1.0), (1.0, 1.5, 2.0, 2.5)),
+        "1 Min": ((0.3, 0.5, 0.75), (0.6, 1.0, 1.5, 2.0)),
+    }
+    sl_values, tp_values = exit_grids[timeframe]
+    combinations = [
+        values
+        for values in product(
+            supertrend_periods,
+            supertrend_multipliers,
+            tema_periods,
+            rsi_floors,
+            adx_floors,
+            volume_floors,
+            sl_values,
+            tp_values,
         )
-        add_candidate(
-            _base_strategy(
-                name=f"LAB STOCH MACD Sell K{100 - k_level} {timeframe}",
-                description="Generated momentum short strategy using Stochastic fade and MACD histogram confirmation.",
-                direction="SELL",
-                timeframe=timeframe,
-                universe=universe,
-                entry_conditions=[
-                    {"indicator": "STOCHASTIC", "params": {"k_period": 14, "d_period": 3, "smoothing": "%k"}, "comparator": "crosses_below", "value": str(100 - k_level)},
-                    {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "lower_than", "value": "0"},
-                ],
-                exit_config=breakout_exit,
-            )
-        )
-
-    for vol_floor in _volume_breakout_floors(timeframe):
-        add_candidate(
-            _base_strategy(
-                name=f"LAB Volume Breakout Buy VOL{vol_floor} {timeframe}",
-                description="Generated breakout strategy with volume participation filter.",
-                direction="BUY",
-                timeframe=timeframe,
-                universe=universe,
-                entry_conditions=[
-                    {"indicator": "VOLUME", "params": {}, "comparator": "higher_than", "value": str(vol_floor)},
-                    {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "crosses_above", "value": "0"},
-                    {"indicator": "RSI", "params": {"period": 14}, "comparator": "higher_than", "value": "52"},
-                ],
-                exit_config=breakout_exit,
-            )
-        )
-        add_candidate(
-            _base_strategy(
-                name=f"LAB Volume Breakout Sell VOL{vol_floor} {timeframe}",
-                description="Generated breakout short strategy with volume participation filter.",
-                direction="SELL",
-                timeframe=timeframe,
-                universe=universe,
-                entry_conditions=[
-                    {"indicator": "VOLUME", "params": {}, "comparator": "higher_than", "value": str(vol_floor)},
-                    {"indicator": "MACD", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "histogram"}, "comparator": "crosses_below", "value": "0"},
-                    {"indicator": "RSI", "params": {"period": 14}, "comparator": "lower_than", "value": "48"},
-                ],
-                exit_config=breakout_exit,
-            )
-        )
-
-    # Only keep BUY strategies — SELL (short) is not viable for equity cash segment
-    candidates = [c for c in candidates if c.get("direction", "BUY") == "BUY"]
-
-    family_buckets = defaultdict(list)
-    for candidate in candidates:
-        family_buckets[strategy_family(candidate)].append(candidate)
-
-    preferred_order = [
-        "EMA_TREND",
-        "SMA_CROSS",
-        "SMA_POSITION",
-        "WMA_TREND",
-        "DEMA_TEMA_TREND",
-        "RSI_MEAN_REVERSION",
-        "BB_MEAN_REVERSION",
-        "MACD_MOMENTUM",
-        "STOCH_MACD",
-        "RSI_REGIME_MOMENTUM",
-        "STOCH_PULLBACK",
-        "BB_MOMENTUM",
-        "VOLUME_BREAKOUT",
+        if values[-1] >= values[-2] * 1.5
     ]
-    ordered_families = [fam for fam in preferred_order if fam in family_buckets]
-    ordered_families.extend(
-        fam for fam in sorted(family_buckets.keys()) if fam not in ordered_families
-    )
 
-    selected: List[Dict[str, Any]] = []
-    cursors = {fam: 0 for fam in ordered_families}
+    if len(combinations) > max_candidates:
+        if max_candidates == 1:
+            combinations = [combinations[0]]
+        else:
+            sample_indexes = {
+                round(index * (len(combinations) - 1) / (max_candidates - 1))
+                for index in range(max_candidates)
+            }
+            combinations = [
+                values for index, values in enumerate(combinations)
+                if index in sample_indexes
+            ]
 
-    while len(selected) < max_candidates:
-        added_in_round = False
-        for family in ordered_families:
-            idx = cursors[family]
-            if idx >= len(family_buckets[family]):
-                continue
-            selected.append(family_buckets[family][idx])
-            cursors[family] += 1
-            added_in_round = True
-            if len(selected) >= max_candidates:
-                break
-        if not added_in_round:
-            break
+    base_exit = _default_exit_config(timeframe, style="trend")
+    candidates: List[Dict[str, Any]] = []
+    for st_period, st_multiplier, tema_period, rsi_floor, adx_floor, volume_floor, sl, tp in combinations:
+        name = (
+            f"LAB Supertrend TEMA Trend ST{st_period}x{st_multiplier:g} TEMA{tema_period} "
+            f"RSI{rsi_floor} ADX{adx_floor} VOL{volume_floor} "
+            f"SL{sl:g} TP{tp:g} {timeframe}"
+        )
+        exit_config = {
+            **base_exit,
+            "sl_pct": sl,
+            "tp_pct": tp,
+            "tsl_pct": 0.0,
+        }
+        candidates.append(
+            _base_strategy(
+                name=name,
+                description=(
+                    "Long trend strategy requiring bullish Supertrend, price above TEMA, "
+                    "RSI and ADX strength, and minimum traded volume."
+                ),
+                direction="BUY",
+                timeframe=timeframe,
+                universe=universe,
+                entry_conditions=[
+                    {
+                        "indicator": "SUPERTREND",
+                        "params": {"period": st_period, "multiplier": st_multiplier},
+                        "comparator": "higher_than",
+                        "value": "0",
+                    },
+                    {
+                        "indicator": "TEMA",
+                        "params": {"period": tema_period},
+                        "comparator": "lower_than",
+                        "value": "Close(0)",
+                    },
+                    {
+                        "indicator": "RSI",
+                        "params": {"period": 14},
+                        "comparator": "higher_than",
+                        "value": str(rsi_floor),
+                    },
+                    {
+                        "indicator": "ADX",
+                        "params": {"period": 14},
+                        "comparator": "higher_than",
+                        "value": str(adx_floor),
+                    },
+                    {
+                        "indicator": "VOLUME",
+                        "params": {},
+                        "comparator": "higher_than",
+                        "value": str(volume_floor),
+                    },
+                ],
+                exit_config=exit_config,
+            )
+        )
 
-    return selected
+    return candidates
 
 
 def score_backtest_summary(summary: Dict[str, Any]) -> float:
@@ -718,6 +339,9 @@ def score_backtest_summary(summary: Dict[str, Any]) -> float:
 def strategy_family(strategy: Dict[str, Any]) -> str:
     """Classify a generated condition strategy into a broad family bucket."""
     name = str(strategy.get("name") or "").upper()
+    if "SUPERTREND TEMA" in name:
+        timeframe = str(strategy.get("timeframe") or "").upper().replace(" ", "_")
+        return f"SUPERTREND_TEMA_TREND_{timeframe}" if timeframe else "SUPERTREND_TEMA_TREND"
     if "EMA TREND" in name:
         return "EMA_TREND"
     if "SMA CROSS" in name:

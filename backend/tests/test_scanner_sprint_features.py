@@ -3,11 +3,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.api.routes.condition_scanner import BacktestRequest, _backtest_symbol, _run_backtest_for_strategy_payload
+from app.api.routes.condition_scanner import (
+    BacktestRequest,
+    _backtest_symbol,
+    _calculate_supertrend,
+    _run_backtest_for_strategy_payload,
+)
 from app.api.routes.journal import _build_tax_export_row
 from app.core.condition_scanner_scheduler import _scan_and_execute_strategy
-from app.core.condition_strategy_lab import generate_candidate_strategies
-from app.core.market.scheduler import _merge_discovery_leaderboard, _slice_discovery_batch
+from app.core.condition_strategy_lab import generate_candidate_strategies, strategy_family
+from app.core.market.scheduler import (
+    _discovery_timeframes,
+    _merge_discovery_leaderboard,
+    _slice_discovery_batch,
+)
 from scripts.discover_condition_strategies import _prepare_discovery_batch
 
 
@@ -135,6 +144,64 @@ def test_generated_intraday_candidates_use_htf_and_atr_controls():
     assert exit_config["htf_timeframe"] == "1 Hour"
     assert exit_config["use_atr_sizing"] is True
     assert exit_config["apply_slippage"] is True
+
+
+@pytest.mark.parametrize("timeframe", ["Day", "1 Hour"])
+def test_generated_daily_and_hourly_grid_uses_requested_indicators_and_zero_tsl(timeframe):
+    candidates = generate_candidate_strategies(
+        timeframe=timeframe,
+        universe="NIFTY50",
+        max_candidates=200,
+    )
+
+    assert len(candidates) == 200
+    assert {
+        condition["indicator"]
+        for candidate in candidates
+        for condition in candidate["entry_conditions"]
+    } == {"SUPERTREND", "TEMA", "RSI", "ADX", "VOLUME"}
+    assert all(candidate["direction"] == "BUY" for candidate in candidates)
+    assert all(candidate["exit_config"]["tsl_pct"] == 0.0 for candidate in candidates)
+    assert len({
+        (candidate["exit_config"]["sl_pct"], candidate["exit_config"]["tp_pct"])
+        for candidate in candidates
+    }) > 1
+
+
+def test_supertrend_reports_bullish_and_bearish_directions():
+    rising = [100.0 + index * 2 for index in range(40)]
+    falling = [200.0 - index * 2 for index in range(40)]
+
+    rising_direction = _calculate_supertrend(
+        rising,
+        [price + 1 for price in rising],
+        [price - 1 for price in rising],
+        5,
+        2.0,
+    )
+    falling_direction = _calculate_supertrend(
+        falling,
+        [price + 1 for price in falling],
+        [price - 1 for price in falling],
+        5,
+        2.0,
+    )
+
+    assert rising_direction == 1.0
+    assert falling_direction == -1.0
+
+
+def test_generated_daily_and_hourly_strategies_are_separate_families():
+    daily = generate_candidate_strategies(timeframe="Day", max_candidates=1)[0]
+    hourly = generate_candidate_strategies(timeframe="1 Hour", max_candidates=1)[0]
+
+    assert strategy_family(daily) != strategy_family(hourly)
+
+
+def test_discovery_defaults_to_daily_and_hourly(monkeypatch):
+    monkeypatch.delenv("STRATEGY_DISCOVERY_TIMEFRAMES", raising=False)
+
+    assert _discovery_timeframes() == ["Day", "1 Hour"]
 
 
 def test_slice_discovery_batch_advances_cursor_and_wraps():
