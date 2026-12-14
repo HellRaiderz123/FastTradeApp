@@ -148,7 +148,7 @@ class INDMoneyExecutionAdapter:
         entry_credit_total = self._estimate_entry_credit_and_store_leg_prices(intent)
         intent.entry_credit = entry_credit_total  # type: ignore[attr-defined]
         
-        # Calculate margin requirement using INDMoney basket margin API
+        # Calculate margin using the INDstocks single-order margin API or spread estimate
         margin_required = self.calculate_margin_required(intent)
 
         if self.dry_run:
@@ -233,9 +233,13 @@ class INDMoneyExecutionAdapter:
                 entry_f = float(leg["price"])
                 leg_qty = self._resolve_leg_qty(leg, ticket_qty)
                 if leg.get("side") == "SELL":
-                    pnl += (entry_f - ltp) * leg_qty
+                    leg_pnl = (entry_f - ltp) * leg_qty
                 else:
-                    pnl += (ltp - entry_f) * leg_qty
+                    leg_pnl = (ltp - entry_f) * leg_qty
+                leg["ltp"] = round(ltp, 2)
+                leg["leg_pnl"] = round(leg_pnl, 2)
+                pnl += leg_pnl
+            intent.ticket = ticket
             return round(pnl, 2)
 
         # Entry prices are 0 (LTP unavailable at execution time) — backfill from current LTP
@@ -247,7 +251,62 @@ class INDMoneyExecutionAdapter:
             ltp = float(ltp_map.get(sym) or 0.0)
             if ltp > 0 and (leg.get("price") is None or float(leg.get("price", 0)) == 0.0):
                 leg["price"] = round(ltp, 2)
+                leg["ltp"] = round(ltp, 2)
+                leg["leg_pnl"] = 0.0
+            elif ltp > 0:
+                leg["ltp"] = round(ltp, 2)
+        intent.ticket = ticket
         return 0.0
+
+    def per_leg_metrics(self, intent) -> List[Dict[str, Any]]:
+        """Return live entry, LTP and P&L for each leg in an INDMoney position."""
+        ticket = get_ticket(intent)
+        legs = ticket.get("legs", [])
+        if not legs:
+            return []
+
+        ticket_qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
+        symbols = [
+            leg.get("symbol") or leg.get("tradingsymbol")
+            for leg in legs
+            if leg.get("symbol") or leg.get("tradingsymbol")
+        ]
+        ltp_map = get_ltp(symbols) if symbols else {}
+        metrics: List[Dict[str, Any]] = []
+
+        for leg in legs:
+            sym = leg.get("symbol") or leg.get("tradingsymbol") or ""
+            side = str(leg.get("side") or leg.get("action") or "").upper()
+            entry_raw = leg.get("price") if leg.get("price") is not None else leg.get("premium")
+            try:
+                entry = float(entry_raw) if entry_raw is not None else None
+            except (TypeError, ValueError):
+                entry = None
+            ltp = leg.get("ltp")
+            if ltp is None and sym:
+                ltp = ltp_map.get(sym)
+            try:
+                ltp_value = float(ltp) if ltp is not None else None
+            except (TypeError, ValueError):
+                ltp_value = None
+            if ltp_value is not None and ltp_value <= 0:
+                ltp_value = None
+
+            leg_pnl = leg.get("leg_pnl")
+            if (leg_pnl is None or leg_pnl == "") and entry is not None and entry > 0 and ltp_value is not None:
+                leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+                leg_pnl = ((entry - ltp_value) if side == "SELL" else (ltp_value - entry)) * leg_qty
+
+            metrics.append({
+                "symbol": sym,
+                "side": side,
+                "entry": round(entry, 2) if entry is not None and entry > 0 else None,
+                "ltp": round(ltp_value, 2) if ltp_value is not None else None,
+                "pnl": round(float(leg_pnl), 2) if leg_pnl is not None else None,
+                "qty": self._resolve_leg_qty(leg, ticket_qty),
+            })
+
+        return metrics
 
     def sync_protection(self, intent) -> Dict[str, Any]:
         gtt_supported = bool(getattr(self.client, "gtt_path", "")) and hasattr(self.client, "place_gtt")
@@ -509,42 +568,55 @@ class INDMoneyExecutionAdapter:
         return float(final_pnl), round(exit_cost_total, 2)
 
     def calculate_margin_required(self, intent) -> float:
-        """Calculate margin requirement using INDMoney basket margin API.
-        
-        Falls back to spread-width estimate if API call fails.
+        """Calculate margin using the INDstocks single-order /margin API.
+
+        The documented API accepts one order at a time. Spreads use a
+        conservative strike-width estimate because no spread-basket margin
+        endpoint is exposed by the official API.
         """
         try:
             orders = self._build_orders(intent)
             if not orders:
                 return 0.0
-            
-            # Build basket for margin API
-            basket = []
+
+            ticket = get_ticket(intent)
+            legs = ticket.get("legs", [])
+            has_hedged_spread = any(
+                str(a.get("side", "")).upper() == "SELL"
+                and str(a.get("type", "")).upper() in {"CE", "PE"}
+                and any(
+                    str(b.get("side", "")).upper() == "BUY"
+                    and str(b.get("type", "")).upper() == str(a.get("type", "")).upper()
+                    for b in legs
+                )
+                for a in legs
+            )
+            if has_hedged_spread:
+                return self._estimate_margin_fallback(intent)
+
+            broker_margin = 0.0
             for order in orders:
-                basket.append({
-                    "security_id": order.get("security_id"),
-                    "exchange": order.get("exchange", "NSE"),
+                leg = next(
+                    (item for item in legs if str(item.get("security_id") or "") == str(order.get("security_id") or "")),
+                    {},
+                )
+                live_price = leg.get("ltp") or leg.get("price") or leg.get("premium") or 0
+                resp = self.client.get_margin({
                     "segment": order.get("segment", "DERIVATIVE"),
-                    "txn_type": order.get("txn_type"),
-                    "qty": order.get("qty"),
-                    "order_type": order.get("order_type", "MARKET"),
+                    "exchange": order.get("exchange", "NSE"),
+                    "securityID": order.get("security_id"),
+                    "txnType": order.get("txn_type"),
+                    "quantity": str(order.get("qty", 1)),
+                    "price": str(live_price or 0),
                     "product": order.get("product", "MARGIN"),
                 })
-            
-            resp = self.client.get_margin_basket(basket)
-            
-            # Try multiple response formats
-            margin_val = (
-                resp.get("total_margin")
-                or resp.get("margin_required")
-                or resp.get("total")
-                or (resp.get("data") or {}).get("total_margin")
-                or (resp.get("data") or {}).get("margin_required")
-                or (resp.get("data") or {}).get("total")
-            )
-            
-            if margin_val and float(margin_val) > 0:
-                return round(float(margin_val), 2)
+                data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
+                margin_val = data.get("total_margin") or data.get("margin_required") or data.get("total")
+                if margin_val:
+                    broker_margin += float(margin_val)
+
+            if broker_margin > 0:
+                return round(broker_margin, 2)
                 
         except Exception as e:
             logger.debug("INDMoney margin API failed: %s", e)
@@ -553,10 +625,11 @@ class INDMoneyExecutionAdapter:
         return self._estimate_margin_fallback(intent)
     
     def _estimate_margin_fallback(self, intent) -> float:
-        """Fallback margin estimation using spread-width calculation."""
+        """Fallback margin estimation for option spreads."""
         try:
             ticket = get_ticket(intent)
             qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
+            lots = int(ticket.get("lots", 1))
             entry_value = abs(float(getattr(intent, "entry_credit", 0.0) or 0.0))
             
             short_count = 0
@@ -588,14 +661,32 @@ class INDMoneyExecutionAdapter:
                     side_widths.append(protected_risk)
             
             if side_widths:
-                estimated = max(side_widths) if len(side_widths) >= 2 else sum(side_widths)
-                # SEBI SPAN margin for short spreads ≈ spread_width * qty + 20% exposure
-                sebi_estimate = estimated * 1.20
-                return round(max(float(sebi_estimate), entry_value), 2)
+                width_risk = max(side_widths) if len(side_widths) >= 2 else sum(side_widths)
+                try:
+                    broker_approx_per_lot = float(
+                        os.getenv("INDMONEY_SPREAD_MARGIN_PER_LOT", "50000")
+                    )
+                except (TypeError, ValueError):
+                    broker_approx_per_lot = 50000.0
+                broker_approx = max(1, lots) * max(0.0, broker_approx_per_lot)
+                # Exchange margin is materially higher than the theoretical width
+                # loss and changes with expiry/underlying/volatility. Keep the
+                # broker-margin approximation configurable rather than treating
+                # ₹78,000 as a valid 20-lot spread margin.
+                return round(max(broker_approx, float(width_risk), entry_value), 2)
             
             if short_count > 0:
-                # Naked short: use 15% of notional as SPAN estimate
-                return round(max(entry_value * 15.0, entry_value), 2)
+                # Naked short: option-strike notional is a conservative estimate
+                # when the official broker API cannot be reached.
+                short_strikes = [
+                    float(leg.get("strike", 0) or 0)
+                    for leg in ticket.get("legs", [])
+                    if str(leg.get("side", "")).upper() == "SELL"
+                    and float(leg.get("strike", 0) or 0) > 0
+                ]
+                notional = max(short_strikes, default=0.0) * qty
+                naked_estimate = notional * 0.15
+                return round(max(naked_estimate, entry_value), 2)
             
             return round(entry_value, 2)
         except Exception:

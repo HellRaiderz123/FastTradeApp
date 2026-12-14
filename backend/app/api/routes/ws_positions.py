@@ -240,13 +240,20 @@ async def ws_positions(websocket: WebSocket):
                         logger.error(f"❌ Error calculating MTM for {intent.intent_id}: {e}")
                         mtm = getattr(intent, "pnl", 0)
 
-                    # Backfill margin for Zerodha, INDMoney, and paper positions if missing.
+                    # Backfill margin for Zerodha, INDMoney, and paper positions.
+                    # INDMoney/paper spread positions need re-estimation because older
+                    # rows may contain the former ₹65k × 1.20 calculation.
                     try:
                         mr = getattr(intent, "margin_required", None)
-                        if (mr is None) or (float(mr or 0) <= 0):
+                        should_refresh_estimate = is_indmoney_mode or (
+                            str(mode_str or "").startswith("PAPER")
+                        )
+                        if (mr is None) or (float(mr or 0) <= 0) or should_refresh_estimate:
                             computed_mr = 0.0
                             if is_zerodha_mode and zerodha_adapter:
                                 computed_mr = zerodha_adapter.calculate_margin_required(intent)
+                            elif is_indmoney_mode and indmoney_adapter:
+                                computed_mr = indmoney_adapter.calculate_margin_required(intent)
                             else:
                                 computed_mr = paper_adapter.estimate_margin_required(intent, getattr(intent, "entry_credit", None))
                             if computed_mr and computed_mr > 0:

@@ -1940,9 +1940,18 @@ const PositionCard: React.FC<PositionCardProps> = ({ trade, onClose, loading, sm
           {showLegs && (
             <div className="mt-2 space-y-1">
               {legs.map((leg: any, idx: number) => {
-                const legPnl = leg?.leg_pnl ?? null;
-                const legLtp = leg?.ltp ?? null;
-                const legEntry = leg?.price ?? leg?.premium ?? null;
+                const metric = legsMetrics[idx] || legsMetrics.find((m: any) =>
+                  m?.symbol && m.symbol === (leg?.symbol || leg?.tradingsymbol)
+                );
+                const rawLegPnl = metric?.pnl ?? metric?.leg_pnl ?? leg?.leg_pnl;
+                const rawLegLtp = metric?.ltp ?? leg?.ltp;
+                const rawLegEntry = metric?.entry ?? leg?.price ?? leg?.premium;
+                const legPnl = rawLegPnl !== null && rawLegPnl !== undefined && Number.isFinite(Number(rawLegPnl))
+                  ? Number(rawLegPnl) : null;
+                const legLtp = rawLegLtp !== null && rawLegLtp !== undefined && Number(rawLegLtp) > 0
+                  ? Number(rawLegLtp) : null;
+                const legEntry = rawLegEntry !== null && rawLegEntry !== undefined && Number.isFinite(Number(rawLegEntry))
+                  ? Number(rawLegEntry) : null;
                 const isLegProfit = typeof legPnl === 'number' ? legPnl >= 0 : null;
                 return (
                   <div key={idx} className="text-xs bg-muted/40 p-2 rounded flex justify-between items-center">
@@ -1965,12 +1974,14 @@ const PositionCard: React.FC<PositionCardProps> = ({ trade, onClose, loading, sm
                       ) : (
                         <span className="text-slate-600">Entry N/A</span>
                       )}
-                      {typeof legLtp === 'number' && (
+                      {typeof legLtp === 'number' ? (
                         <span className="text-slate-400">LTP ₹{legLtp}</span>
+                      ) : (
+                        <span className="text-slate-600">LTP N/A</span>
                       )}
                       {typeof legPnl === 'number' ? (
                         <span className={`font-semibold ${isLegProfit ? 'text-green-400' : 'text-red-400'}`}>
-                          P&L ₹{Math.abs(legPnl).toLocaleString()}
+                          P&L {legPnl >= 0 ? '+' : '-'}₹{Math.abs(legPnl).toLocaleString()}
                         </span>
                       ) : (
                         <span className="text-slate-600">P&L N/A</span>

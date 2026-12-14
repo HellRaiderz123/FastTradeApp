@@ -101,7 +101,7 @@ _INDMONEY = BrokerCapabilities(
     funds=True,
     unsupported_hints={
         "gtt_orders": "INDstocks does not expose a GTT API. Use app-side SL/TP monitoring instead.",
-        "margin_calculation": "INDstocks does not provide a basket margin API. Margin is not calculated.",
+        "margin_calculation": "INDstocks provides a single-order /margin API. Spreads use a configurable per-lot margin estimate.",
     },
 )
 

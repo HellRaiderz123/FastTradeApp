@@ -158,11 +158,11 @@ def generate_candidate_strategies(
     *,
     timeframe: str = "Day",
     universe: str = "NIFTY50",
-    max_candidates: int = 120,
+    max_candidates: int = 0,
 ) -> List[Dict[str, Any]]:
     """Generate a stratified grid around Supertrend, TEMA, RSI, ADX, volume and exits."""
-    if max_candidates <= 0:
-        return []
+    # max_candidates <= 0 means unlimited. Keeping batch/execution limits
+    # separate prevents an artificial 500-strategy discovery ceiling.
 
     timeframe = timeframe if timeframe in _TIMEFRAME_PROFILES else "1 Hour"
     supertrend_periods = (7, 10, 14)
@@ -194,7 +194,7 @@ def generate_candidate_strategies(
         if values[-1] >= values[-2] * 1.5
     ]
 
-    if len(combinations) > max_candidates:
+    if max_candidates > 0 and len(combinations) > max_candidates:
         if max_candidates == 1:
             combinations = [combinations[0]]
         else:

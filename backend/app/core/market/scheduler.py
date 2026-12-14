@@ -849,7 +849,9 @@ def _strategy_discovery_job():
     """Run batched multi-timeframe strategy discovery and persist the cursor between runs."""
     universe = os.getenv("STRATEGY_DISCOVERY_UNIVERSE", "NIFTY50").strip() or "NIFTY50"
     timeframes = _discovery_timeframes()
-    max_candidates = max(int(os.getenv("STRATEGY_DISCOVERY_MAX_CANDIDATES", "500") or 500), 50)
+    # 0 or a negative value means unlimited. Batch size remains a bounded
+    # processing window so one scheduled run cannot overwhelm the worker.
+    max_candidates = int(os.getenv("STRATEGY_DISCOVERY_MAX_CANDIDATES", "0") or 0)
     batch_size = max(int(os.getenv("STRATEGY_DISCOVERY_BATCH_SIZE", "200") or 200), 1)
     top_n = max(int(os.getenv("STRATEGY_DISCOVERY_TOP_N", "5") or 5), 1)
     min_score = float(os.getenv("STRATEGY_DISCOVERY_MIN_SCORE", "30") or 30)
@@ -884,7 +886,9 @@ def _strategy_discovery_job():
             )
             for timeframe in timeframes
         }
-        candidate_pool = _interleave_discovery_candidates(candidates_by_timeframe)[:max_candidates]
+        candidate_pool = _interleave_discovery_candidates(candidates_by_timeframe)
+        if max_candidates > 0:
+            candidate_pool = candidate_pool[:max_candidates]
         batch = _slice_discovery_batch(candidate_pool, start_offset=cursor, batch_size=batch_size)
         batch_candidates = batch["items"]
 

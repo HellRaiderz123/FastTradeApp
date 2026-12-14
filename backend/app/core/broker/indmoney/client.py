@@ -136,10 +136,43 @@ class INDMoneyClient:
         funds_path = os.getenv("INDMONEY_FUNDS_PATH", "/funds")
         return self._request_json("GET", funds_path)
 
+    def get_margin(self, order: Dict[str, Any]) -> Dict[str, Any]:
+        """Calculate margin for one INDstocks order using the official /margin API."""
+        margin_path = os.getenv("INDMONEY_MARGIN_PATH", "/margin")
+        url = f"{self.base_url}{margin_path}"
+        response = requests.request(
+            method="GET",
+            url=url,
+            json=order,
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"INDMoney margin request failed ({response.status_code}): {response.text[:500]}"
+            )
+        try:
+            body = response.json()
+        except Exception:
+            return {"raw": response.text}
+        if isinstance(body, dict) and str(body.get("status", "")).lower() == "error":
+            raise RuntimeError(f"INDMoney margin request error: {body.get('message') or body}")
+        return body
+
     def get_margin_basket(self, orders: list) -> dict:
-        """Fetch basket margin from INDstocks margin API."""
-        margin_path = os.getenv("INDMONEY_MARGIN_PATH", "/margin/basket")
-        return self._request_json("POST", margin_path, {"orders": orders})
+        """Compatibility method: INDstocks documents single-order margin, not basket margin."""
+        if len(orders) != 1:
+            raise RuntimeError("INDMoney margin API supports one order per request")
+        order = orders[0]
+        return self.get_margin({
+            "segment": order.get("segment", "DERIVATIVE"),
+            "exchange": order.get("exchange", "NSE"),
+            "securityID": order.get("security_id"),
+            "txnType": order.get("txn_type"),
+            "quantity": str(order.get("qty", 1)),
+            "price": str(order.get("limit_price") or order.get("price") or "0"),
+            "product": order.get("product", "MARGIN"),
+        })
 
     def get_instruments_csv(self, source: str) -> str:
         """Fetch instruments CSV from INDstocks by source (fno/equity/index)."""

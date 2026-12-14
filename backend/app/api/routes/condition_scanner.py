@@ -2398,7 +2398,7 @@ class BacktestRequest(BaseModel):
 class StrategyDiscoveryRequest(BaseModel):
     timeframe: str = "Day"
     universe: str = "NIFTY50"
-    max_candidates: int = Field(default=120, ge=10, le=500)
+    max_candidates: int = Field(default=0, ge=0)
     top_n: int = Field(default=5, ge=1, le=20)
     start_date: Optional[str] = None
     end_date: Optional[str] = None
@@ -2409,11 +2409,11 @@ class StrategyDiscoveryRequest(BaseModel):
     fill_remaining: bool = False
     min_annual_return: float = Field(default=0.0, ge=0.0, le=500.0)
     optimize_exits: bool = False
-    exit_optimize_on_top: int = Field(default=20, ge=1, le=200)
+    exit_optimize_on_top: int = Field(default=20, ge=1)
     sl_grid: List[float] = Field(default_factory=lambda: [1.5, 2.0, 2.5, 3.0, 4.0, 5.0])
     tp_grid: List[float] = Field(default_factory=lambda: [4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0])
     tsl_grid: List[float] = Field(default_factory=lambda: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
-    max_exit_combos: int = Field(default=50, ge=1, le=500)
+    max_exit_combos: int = Field(default=0, ge=0)
     save_top_strategies: bool = False
 
 

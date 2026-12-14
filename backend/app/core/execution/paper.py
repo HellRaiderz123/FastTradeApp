@@ -1,4 +1,5 @@
 from datetime import datetime
+import os
 from typing import Dict, Any
 
 from app.core.execution.base import ExecutionAdapter, get_ticket
@@ -37,7 +38,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
         from app.core.broker.registry import get_active_broker
         broker = get_active_broker()
 
-        # --- INDMoney: call basket margin API ---
+        # --- INDMoney: official single-order /margin API ---
         if broker == "INDMONEY":
             try:
                 from app.core.broker.indmoney.client import get_indmoney_client
@@ -49,14 +50,25 @@ class PaperExecutionAdapter(ExecutionAdapter):
                 lot_size = int(ticket.get("lot_size", 1))
                 lots = int(ticket.get("lots", 1))
                 qty = lot_size * lots
-                
-                basket = []
+                legs = ticket.get("legs", [])
+                has_hedged_spread = any(
+                    str(a.get("side", "")).upper() == "SELL"
+                    and str(a.get("type", "")).upper() in {"CE", "PE"}
+                    and any(
+                        str(b.get("side", "")).upper() == "BUY"
+                        and str(b.get("type", "")).upper() == str(a.get("type", "")).upper()
+                        for b in legs
+                    )
+                    for a in legs
+                )
+                if has_hedged_spread:
+                    raise ValueError("INDstocks /margin does not calculate spread baskets")
+
+                broker_margin = 0.0
                 for leg in ticket.get("legs", []):
                     sym = leg.get("symbol", "")
-                    # Resolve symbol to security_id using instruments cache
                     sec_id = resolver.resolve_security_id(sym)
                     if not sec_id:
-                        # Fallback: try extracting from symbol if it contains security_id
                         import re as _re
                         m = _re.search(r'_(\d+)$', sym.strip())
                         sec_id = m.group(1) if m else sym
@@ -64,30 +76,22 @@ class PaperExecutionAdapter(ExecutionAdapter):
                     leg_multiplier = int(leg.get("lots_multiplier", 1) or 1)
                     leg_qty = qty * leg_multiplier
                     side = str(leg.get("side", "BUY")).upper()
-                    
-                    basket.append({
-                        "security_id": sec_id,
-                        "exchange": "NSE",
+                    live_price = leg.get("ltp") or leg.get("price") or leg.get("premium") or 0
+                    resp = client.get_margin({
                         "segment": "DERIVATIVE",
-                        "txn_type": side,
-                        "qty": leg_qty,
-                        "order_type": "MARKET",
+                        "exchange": "NSE",
+                        "securityID": sec_id,
+                        "txnType": side,
+                        "quantity": str(leg_qty),
+                        "price": str(live_price or 0),
                         "product": "MARGIN",
                     })
-                
-                if basket:
-                    resp = client.get_margin_basket(basket)
-                    # Try multiple response formats
-                    margin_val = (
-                        resp.get("total_margin")
-                        or resp.get("margin_required")
-                        or resp.get("total")
-                        or (resp.get("data") or {}).get("total_margin")
-                        or (resp.get("data") or {}).get("margin_required")
-                        or (resp.get("data") or {}).get("total")
-                    )
-                    if margin_val and float(margin_val) > 0:
-                        return round(float(margin_val), 2)
+                    data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
+                    margin_val = data.get("total_margin") or data.get("margin_required") or data.get("total")
+                    if margin_val:
+                        broker_margin += float(margin_val)
+                if broker_margin > 0:
+                    return round(broker_margin, 2)
             except Exception as e:
                 import logging
                 logging.getLogger(__name__).debug("INDMoney margin API failed: %s", e)
@@ -109,6 +113,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
         try:
             ticket = get_ticket(intent)
             qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
+            lots = int(ticket.get("lots", 1))
             entry_value = abs(float(
                 entry_credit_total
                 if entry_credit_total is not None
@@ -145,15 +150,27 @@ class PaperExecutionAdapter(ExecutionAdapter):
                     side_widths.append(protected_risk)
 
             if side_widths:
-                estimated = max(side_widths) if len(side_widths) >= 2 else sum(side_widths)
-                # SEBI SPAN margin for short spreads ≈ spread_width * qty.
-                # Add ~20% exposure margin on top (conservative estimate).
-                sebi_estimate = estimated * 1.20
-                return round(max(float(sebi_estimate), entry_value), 2)
+                width_risk = max(side_widths) if len(side_widths) >= 2 else sum(side_widths)
+                try:
+                    broker_approx_per_lot = float(
+                        os.getenv("INDMONEY_SPREAD_MARGIN_PER_LOT", "50000")
+                    )
+                except (TypeError, ValueError):
+                    broker_approx_per_lot = 50000.0
+                broker_approx = max(1, lots) * max(0.0, broker_approx_per_lot)
+                return round(max(broker_approx, float(width_risk), entry_value), 2)
 
             if short_count > 0:
-                # Naked short: use 15% of notional as SPAN estimate
-                return round(max(entry_value * 15.0, entry_value), 2)
+                # Naked short: use strike notional as a conservative fallback.
+                short_strikes = [
+                    float(leg.get("strike", 0) or 0)
+                    for leg in ticket.get("legs", [])
+                    if str(leg.get("side", "")).upper() == "SELL"
+                    and float(leg.get("strike", 0) or 0) > 0
+                ]
+                notional = max(short_strikes, default=0.0) * qty
+                naked_estimate = notional * 0.15
+                return round(max(naked_estimate, entry_value), 2)
 
             return round(entry_value, 2)
         except Exception:
