@@ -51,6 +51,7 @@ const FilingAnalysis = lazy(() => import('./pages/FilingAnalysis'));
 const StrategyIntelligence = lazy(() => import('./pages/StrategyIntelligence'));
 const ModelPlayground = lazy(() => import('./pages/ModelPlayground'));
 const WealthDashboard = lazy(() => import('./pages/WealthDashboard'));
+const USStockTrade = lazy(() => import('./pages/USStockTrade'));
 const Login = lazy(() => import('./pages/Login'));
 
 // Page loader fallback
@@ -190,6 +191,7 @@ function AppInner() {
                       <Route path="/strategy-intelligence" element={<StrategyIntelligence />} />
                       <Route path="/model-playground" element={<ModelPlayground />} />
                       <Route path="/wealth" element={<WealthDashboard />} />
+                      <Route path="/us-stock-trade" element={<USStockTrade />} />
                     </Routes>
                   </Suspense>
                 </main>

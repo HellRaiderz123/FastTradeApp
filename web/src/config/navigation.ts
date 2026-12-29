@@ -36,6 +36,7 @@ import {
   FlaskConical,
   FlaskRound,
   LayoutDashboard,
+  Globe2,
 } from 'lucide-react'
 
 export interface NavItem {
@@ -67,6 +68,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { path: '/strategies', icon: Zap, label: 'Spread Strategies' },
       { path: '/strategy-pnl', icon: PieChart, label: 'Strategy P&L' },
       { path: '/positions', icon: Briefcase, label: 'Positions' },
+      { path: '/us-stock-trade', icon: Globe2, label: 'US Stock Trade' },
       { path: '/auto-trader', icon: Bot, label: 'Auto Trader' },
       { path: '/watchlists', icon: Star, label: 'Watchlists' },
     ],
@@ -104,6 +106,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { path: '/backfill-candles', icon: Database, label: 'Backfill Candles' },
       { path: '/auto-trader', icon: Bot, label: 'Auto Trader' },
       { path: '/positions', icon: Briefcase, label: 'Positions' },
+      { path: '/us-stock-trade', icon: Globe2, label: 'US Stock Trade' },
       { path: '/positions?tab=holdings', icon: Package, label: 'Stock Holdings' },
       { path: '/reconciliation', icon: RefreshCw, label: 'Reconciliation' },
     ],

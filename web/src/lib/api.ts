@@ -861,3 +861,36 @@ export const instrumentsAPI = {
   refreshINDMoney: () =>
     api.post('/indmoney/refresh-instruments'),
 };
+
+export const usStockAPI = {
+  status: () => api.get('/us-stocks/status'),
+  searchInstruments: (search: string, limit = 50) =>
+    api.get('/us-stocks/instruments', { params: { search, limit } }),
+  quote: (securityId: string) =>
+    api.get(`/us-stocks/quote/${encodeURIComponent(securityId)}`),
+  quotes: (mode: 'ltp' | 'full', securityIds: string[]) =>
+    api.get(`/us-stocks/quotes/${mode}`, { params: { security_ids: securityIds.join(',') } }),
+  placeOrder: (payload: {
+    security_id: string;
+    txn_type: 'BUY' | 'SELL';
+    order_type: 'MARKET' | 'LIMIT';
+    quantity?: number;
+    amount?: number;
+    price?: number;
+    validity: 'DAY' | 'GTC';
+    extended_hours?: boolean;
+    sl_trigger_price?: number;
+    tgt_limit_price?: number;
+    remarks?: string;
+  }) => api.post('/us-stocks/order/place', payload),
+  orders: (params?: { status?: string; symbol?: string; limit?: number }) =>
+    api.get('/us-stocks/orders', { params }),
+  order: (orderId: string) =>
+    api.get(`/us-stocks/orders/${encodeURIComponent(orderId)}`),
+  cancel: (orderId: string) =>
+    api.post('/us-stocks/order/cancel', { order_id: orderId }),
+  portfolio: (params?: { symbol?: string; is_active?: boolean; limit?: number; offset?: number }) =>
+    api.get('/us-stocks/portfolio', { params }),
+  wallet: () => api.get('/us-stocks/wallet'),
+  profile: () => api.get('/us-stocks/profile'),
+};

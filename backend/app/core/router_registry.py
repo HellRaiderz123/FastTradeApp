@@ -69,6 +69,7 @@ def register_all_routers(app: "FastAPI") -> None:
         candles,
         zerodha_broker,
         indmoney_broker,
+        global_us_stocks,
         broker as broker_routes,
         position_suggestions,
         auto_trader as auto_trader_routes,
@@ -163,6 +164,7 @@ def register_all_routers(app: "FastAPI") -> None:
     app.include_router(candles.router, dependencies=auth_dep)
     app.include_router(zerodha_broker.router, dependencies=auth_dep)
     app.include_router(indmoney_broker.router, dependencies=auth_dep)
+    app.include_router(global_us_stocks.router, dependencies=auth_dep)
     app.include_router(broker_routes.router, dependencies=auth_dep)
     app.include_router(position_suggestions.router, dependencies=auth_dep)
     app.include_router(auto_trader_routes.router, dependencies=auth_dep)

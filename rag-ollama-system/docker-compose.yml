@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      OLLAMA_GENERATION_MODEL: qwen35-work:latest
+      OLLAMA_EMBEDDING_MODEL: qwen3-embedding:0.6b
+      CHROMA_DB_PATH: /app/data/chroma
+      UPLOAD_DIR: /app/data/uploads
+    volumes:
+      - ./data:/app/data
