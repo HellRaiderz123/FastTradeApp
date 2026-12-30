@@ -34,7 +34,14 @@ def get_step(underlying: str) -> int:
     """
     Strike step based on underlying.
     """
-    return {"NIFTY": 50, "FINNIFTY": 50, "BANKNIFTY": 100}.get(underlying, 50)
+    return {
+        "NIFTY": 50,
+        "FINNIFTY": 50,
+        "BANKNIFTY": 100,
+        "MIDCPNIFTY": 25,
+        "SENSEX": 100,
+        "BANKEX": 100,
+    }.get(underlying.upper(), 50)
 
 
 def compute_spread_strikes(

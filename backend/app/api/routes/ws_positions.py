@@ -193,7 +193,7 @@ async def ws_positions(websocket: WebSocket):
 
                     status = getattr(intent, "status", None)
                     closed_at = getattr(intent, "closed_at", None)
-                    is_open = (status == "EXECUTED") and (closed_at is None)
+                    is_open = (status in {"EXECUTED", "PARTIAL"}) and (closed_at is None)
                     if not is_open:
                         continue
 

@@ -43,6 +43,7 @@ from app.core.risk.tp_sl_calculator import (
     get_risk_percentage_from_settings,
 )
 from app.core.execution.factory import get_execution_adapter
+from app.core.execution.base import PartialExecutionError
 from app.core.execution.paper import PaperExecutionAdapter
 from app.core.learning.signal_diagnostics import record_entry_snapshot, record_exit_outcome
 from app.services.notifications import NotificationService
@@ -129,7 +130,7 @@ def _open_positions_for(db: Session, underlying: str) -> List[ExecutionIntent]:
         db.query(ExecutionIntent)
         .filter(
             ExecutionIntent.underlying == underlying,
-            ExecutionIntent.status == "EXECUTED",
+            ExecutionIntent.status.in_(["EXECUTED", "PARTIAL"]),
         )
         .all()
     )
@@ -374,7 +375,7 @@ def _scan_underlying(db: Session, cfg: AutoTraderConfig, underlying: str, execut
     total_open = (
         db.query(ExecutionIntent)
         .filter(
-            ExecutionIntent.status == "EXECUTED",
+            ExecutionIntent.status.in_(["EXECUTED", "PARTIAL"]),
             ExecutionIntent.closed_at.is_(None),
             ExecutionIntent.strategy != "DIRECT_ZERODHA",
             ExecutionIntent.strategy != "STOCK_MOMENTUM",
@@ -395,7 +396,7 @@ def _scan_underlying(db: Session, cfg: AutoTraderConfig, underlying: str, execut
         db.query(ExecutionIntent)
         .filter(
             ExecutionIntent.underlying == underlying,
-            ExecutionIntent.status == "EXECUTED",
+            ExecutionIntent.status.in_(["EXECUTED", "PARTIAL"]),
             ExecutionIntent.closed_at.is_(None),
             ExecutionIntent.strategy != "DIRECT_ZERODHA",
         )
@@ -558,7 +559,7 @@ def _scan_stock(db: Session, cfg: AutoTraderConfig, symbol: str, executor):
     total_stock_open = (
         db.query(ExecutionIntent)
         .filter(
-            ExecutionIntent.status == "EXECUTED",
+            ExecutionIntent.status.in_(["EXECUTED", "PARTIAL"]),
             ExecutionIntent.closed_at.is_(None),
             ExecutionIntent.strategy == "STOCK_MOMENTUM",
         )
@@ -726,6 +727,54 @@ def _auto_enter_position(
         # Update daily counters
         cfg.daily_trades = (cfg.daily_trades or 0) + 1
         db.commit()
+
+    except PartialExecutionError as exc:
+        legs = ticket.get("legs", [])
+        for index, leg in enumerate(legs):
+            leg["placed"] = index in exc.placed_indexes
+            if index in exc.placed_indexes:
+                leg["partial_order_id"] = next(
+                    (p.get("order_id") for p in exc.placed if p.get("index") == index),
+                    None,
+                )
+        intent.ticket = ticket
+        intent.executed = True
+        entry_credit = 0.0
+        ticket_qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
+        for index, leg in enumerate(legs):
+            if index not in exc.placed_indexes:
+                continue
+            price = float(leg.get("price") or leg.get("premium") or 0.0)
+            qty = ticket_qty * max(1, int(leg.get("lots_multiplier", 1) or 1))
+            entry_credit += price * qty if str(leg.get("side")).upper() == "SELL" else -price * qty
+        intent.entry_credit = round(entry_credit, 2)
+        intent.execution_result = {
+            "partial": True,
+            "placed_indexes": exc.placed_indexes,
+            "placed": exc.placed,
+            "failed_order": exc.failed_order,
+            "failed_error": exc.failed_error,
+            "orders": exc.orders,
+            "reconciled": exc.reconciled,
+            "reconciliation": exc.reconciliation,
+        }
+        if exc.reconciled:
+            intent.status = "CLOSED"
+            intent.closed_at = now_ist()
+            intent.exit_reason = "PARTIAL_RECONCILED"
+        else:
+            intent.status = "PARTIAL"
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(intent, "ticket")
+        db.commit()
+        logger.warning("Auto-trader partial execution for %s: %s", underlying, exc)
+        _log(db, cfg.id,
+             action="ERROR", underlying=underlying, strategy=strategy,
+             intent_id=intent.intent_id, run_id=engine_result.get("run_id"),
+             reason=f"Partial execution: {str(exc)[:200]}",
+             details={"reconciled": exc.reconciled, "reconciliation": exc.reconciliation},
+             severity="ERROR")
+        return
 
     except Exception as exc:
         intent.status = "FAILED"

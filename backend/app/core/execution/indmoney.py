@@ -5,7 +5,7 @@ from typing import Any, Dict, List
 
 from app.core.broker.indmoney.client import INDMoneyClient
 from app.core.broker.indmoney.instruments import INDMoneyInstrumentsResolver
-from app.core.execution.base import get_ticket
+from app.core.execution.base import get_ticket, PartialExecutionError
 from app.core.execution.protection import (
     get_protection_ratios,
     get_protection_state,
@@ -54,6 +54,27 @@ class INDMoneyExecutionAdapter:
         if value < ticket_qty and ticket_qty > 1:
             return value * ticket_qty
         return value
+
+    @staticmethod
+    def _effective_leg_qty(leg: Dict[str, Any], ticket_qty: int) -> int:
+        """Resolve base leg quantity and apply lots_multiplier exactly once."""
+        multiplier = max(1, int(leg.get("lots_multiplier", 1) or 1))
+        raw = leg.get("qty", leg.get("quantity"))
+        if raw is None:
+            return max(1, int(ticket_qty)) * multiplier
+        try:
+            value = int(raw)
+        except Exception:
+            value = max(1, int(ticket_qty))
+        if value <= 0:
+            value = max(1, int(ticket_qty))
+        if value < ticket_qty and ticket_qty > 1:
+            base = value * ticket_qty
+        else:
+            base = value
+        if multiplier > 1 and value == ticket_qty * multiplier:
+            return value
+        return max(1, int(base)) * multiplier
 
     @staticmethod
     def _load_security_map() -> Dict[str, str]:
@@ -163,9 +184,32 @@ class INDMoneyExecutionAdapter:
             }
 
         placed = []
-        for order in orders:
-            result = self.client.place_order(order)
-            placed.append({"order_id": result.get("order_id"), "order": order, "raw": result.get("response")})
+        for index, order in enumerate(orders):
+            try:
+                result = self.client.place_order(order)
+                placed.append({"order_id": result.get("order_id"), "order": order, "raw": result.get("response"), "index": index})
+            except Exception as exc:
+                if not placed:
+                    raise
+                reconciliation = {"attempted": bool(placed), "reversed": [], "failed": []}
+                for p in placed:
+                    reverse = dict(p["order"])
+                    reverse["txn_type"] = "BUY" if reverse["txn_type"] == "SELL" else "SELL"
+                    try:
+                        result = self.client.place_order(reverse)
+                        reconciliation["reversed"].append({"order_id": result.get("order_id"), "order": reverse})
+                    except Exception as reverse_exc:
+                        reconciliation["failed"].append({"order": reverse, "error": str(reverse_exc)})
+                raise PartialExecutionError(
+                    f"Partial live spread: {len(placed)} of {len(orders)} legs placed",
+                    placed=placed,
+                    placed_indexes=[int(p["index"]) for p in placed],
+                    failed_order=order,
+                    failed_error=str(exc),
+                    orders=orders,
+                    reconciled=bool(placed) and not reconciliation["failed"],
+                    reconciliation=reconciliation,
+                ) from exc
 
         protection = self.sync_protection(intent)
         return {
@@ -217,13 +261,20 @@ class INDMoneyExecutionAdapter:
         ltp_map = get_ltp(symbols)
         ticket_qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
 
+        partial_indexes = None
+        execution_result = getattr(intent, "execution_result", {}) or {}
+        if isinstance(execution_result, dict) and execution_result.get("partial"):
+            partial_indexes = set(execution_result.get("placed_indexes", []))
         has_leg_prices = all(
             leg.get("price") is not None and float(leg.get("price", 0)) > 0
-            for leg in ticket.get("legs", [])
+            for leg_index, leg in enumerate(ticket.get("legs", []))
+            if partial_indexes is None or leg_index in partial_indexes
         )
         if has_leg_prices:
             pnl = 0.0
-            for leg in ticket.get("legs", []):
+            for leg_index, leg in enumerate(ticket.get("legs", [])):
+                if partial_indexes is not None and leg_index not in partial_indexes:
+                    continue
                 sym = leg.get("symbol")
                 if not sym:
                     continue
@@ -231,7 +282,7 @@ class INDMoneyExecutionAdapter:
                 if ltp <= 0:
                     continue
                 entry_f = float(leg["price"])
-                leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+                leg_qty = self._effective_leg_qty(leg, ticket_qty)
                 if leg.get("side") == "SELL":
                     leg_pnl = (entry_f - ltp) * leg_qty
                 else:
@@ -244,7 +295,9 @@ class INDMoneyExecutionAdapter:
 
         # Entry prices are 0 (LTP unavailable at execution time) — backfill from current LTP
         # and return 0 P&L for this tick (no entry baseline yet)
-        for leg in ticket.get("legs", []):
+        for leg_index, leg in enumerate(ticket.get("legs", [])):
+            if partial_indexes is not None and leg_index not in partial_indexes:
+                continue
             sym = leg.get("symbol")
             if not sym:
                 continue
@@ -274,7 +327,13 @@ class INDMoneyExecutionAdapter:
         ltp_map = get_ltp(symbols) if symbols else {}
         metrics: List[Dict[str, Any]] = []
 
-        for leg in legs:
+        partial_indexes = None
+        execution_result = getattr(intent, "execution_result", {}) or {}
+        if isinstance(execution_result, dict) and execution_result.get("partial"):
+            partial_indexes = set(execution_result.get("placed_indexes", []))
+        for leg_index, leg in enumerate(legs):
+            if partial_indexes is not None and leg_index not in partial_indexes:
+                continue
             sym = leg.get("symbol") or leg.get("tradingsymbol") or ""
             side = str(leg.get("side") or leg.get("action") or "").upper()
             entry_raw = leg.get("price") if leg.get("price") is not None else leg.get("premium")
@@ -294,7 +353,7 @@ class INDMoneyExecutionAdapter:
 
             leg_pnl = leg.get("leg_pnl")
             if (leg_pnl is None or leg_pnl == "") and entry is not None and entry > 0 and ltp_value is not None:
-                leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+                leg_qty = self._effective_leg_qty(leg, ticket_qty)
                 leg_pnl = ((entry - ltp_value) if side == "SELL" else (ltp_value - entry)) * leg_qty
 
             metrics.append({
@@ -303,7 +362,7 @@ class INDMoneyExecutionAdapter:
                 "entry": round(entry, 2) if entry is not None and entry > 0 else None,
                 "ltp": round(ltp_value, 2) if ltp_value is not None else None,
                 "pnl": round(float(leg_pnl), 2) if leg_pnl is not None else None,
-                "qty": self._resolve_leg_qty(leg, ticket_qty),
+                "qty": self._effective_leg_qty(leg, ticket_qty),
             })
 
         return metrics
@@ -417,7 +476,7 @@ class INDMoneyExecutionAdapter:
             if entry_price <= 0:
                 continue
 
-            leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+            leg_qty = self._effective_leg_qty(leg, ticket_qty)
             leg_side = str(leg.get("side") or "").upper()
             exit_side = "BUY" if leg_side == "SELL" else "SELL"
 
@@ -475,8 +534,14 @@ class INDMoneyExecutionAdapter:
         qty = int(ticket.get("lots", 1)) * int(ticket.get("lot_size", 1))
 
         orders: List[Dict[str, Any]] = []
-        for leg in ticket.get("legs", []):
-            leg_qty = self._resolve_leg_qty(leg, qty)
+        partial_indexes = None
+        execution_result = getattr(intent, "execution_result", {}) or {}
+        if isinstance(execution_result, dict) and execution_result.get("partial"):
+            partial_indexes = set(execution_result.get("placed_indexes", []))
+        for leg_index, leg in enumerate(ticket.get("legs", [])):
+            if partial_indexes is not None and leg_index not in partial_indexes:
+                continue
+            leg_qty = self._effective_leg_qty(leg, qty)
             security_id = self._resolve_security_id(leg, ticket)
             txn_type = "SELL" if leg.get("side") == "SELL" else "BUY"
             order_type = self.default_order_type
@@ -500,8 +565,14 @@ class INDMoneyExecutionAdapter:
         qty = int(ticket.get("lots", 1)) * int(ticket.get("lot_size", 1))
 
         orders: List[Dict[str, Any]] = []
-        for leg in ticket.get("legs", []):
-            leg_qty = self._resolve_leg_qty(leg, qty)
+        partial_indexes = None
+        execution_result = getattr(intent, "execution_result", {}) or {}
+        if isinstance(execution_result, dict) and execution_result.get("partial"):
+            partial_indexes = set(execution_result.get("placed_indexes", []))
+        for leg_index, leg in enumerate(ticket.get("legs", [])):
+            if partial_indexes is not None and leg_index not in partial_indexes:
+                continue
+            leg_qty = self._effective_leg_qty(leg, qty)
             security_id = self._resolve_security_id(leg, ticket)
             txn_type = "BUY" if leg.get("side") == "SELL" else "SELL"
             order_type = self.default_order_type
@@ -557,7 +628,7 @@ class INDMoneyExecutionAdapter:
             if not sym:
                 continue
             px = float(ltp.get(sym) or 0.0)
-            leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+            leg_qty = self._effective_leg_qty(leg, ticket_qty)
             if leg.get("side") == "SELL":
                 exit_cost_total += px * leg_qty
             else:

@@ -1,7 +1,19 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { authAPI, authTokenStore } from '../lib/api';
-import { ExternalLink, CheckCircle, AlertTriangle, ArrowRight, Key, SkipForward } from 'lucide-react';
+import {
+  ExternalLink,
+  CheckCircle,
+  AlertTriangle,
+  ArrowRight,
+  Key,
+  SkipForward,
+  Bot,
+  Globe2,
+  ShieldCheck,
+  Target,
+  TrendingUp,
+} from 'lucide-react';
 
 type Step = 'login' | 'broker';
 
@@ -118,11 +130,58 @@ function Login() {
   if (step === 'login') {
     return (
       <div className="min-h-screen flex items-center justify-center terminal-shell p-4">
-        <div className="w-full max-w-md">
+        <div className="w-full max-w-5xl grid gap-5 lg:grid-cols-[1.05fr_0.95fr]">
+          <div className="relative overflow-hidden rounded-2xl border border-blue-500/20 bg-gradient-to-br from-slate-950 via-blue-950/80 to-slate-950 p-8 text-white shadow-2xl">
+            <div className="absolute -right-20 -top-20 h-64 w-64 rounded-full bg-blue-500/10 blur-3xl" />
+            <div className="relative">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-blue-500 shadow-lg">
+                  <TrendingUp size={22} />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-blue-300">FastTrade</p>
+                  <h2 className="text-2xl font-bold">AI Trading Platform</h2>
+                </div>
+              </div>
+              <p className="mt-5 max-w-xl text-sm leading-6 text-slate-300">
+                One platform for Indian and US market analysis, option strategies, AI agents, broker execution, risk control, and post-trade learning.
+              </p>
+              <div className="mt-7 grid gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-white/10 bg-white/5 p-4">
+                  <Bot size={18} className="text-blue-300" />
+                  <p className="mt-2 text-sm font-semibold">AI Agents & ML</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">Technical, sentiment, news, fundamentals, bull/bear analysis and ML signals.</p>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-white/5 p-4">
+                  <Target size={18} className="text-violet-300" />
+                  <p className="mt-2 text-sm font-semibold">Options & Auto-Trader</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">Spreads, strikes, Greeks, risk gates, scheduled entries and exits.</p>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-white/5 p-4">
+                  <Globe2 size={18} className="text-emerald-300" />
+                  <p className="mt-2 text-sm font-semibold">Indian & US Markets</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">NSE/BSE/FO workflows plus live US stocks and ETFs through INDmoney.</p>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-white/5 p-4">
+                  <ShieldCheck size={18} className="text-amber-300" />
+                  <p className="mt-2 text-sm font-semibold">Risk & Execution</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">Paper/live modes, broker confirmation, P&L, positions and reconciliation.</p>
+                </div>
+              </div>
+              <div className="mt-7 flex flex-wrap gap-2 text-[11px] text-slate-300">
+                <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">Zerodha</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">INDMoney</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">Options</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">US Stocks</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">AI Agents</span>
+              </div>
+            </div>
+          </div>
+
           <div className="card-glass p-8">
             <div className="text-center mb-8">
               <h1 className="text-3xl font-bold text-primary mb-2">FastTrade Terminal</h1>
-              <p className="text-muted-foreground">Sign in to access your trading platform</p>
+              <p className="text-muted-foreground">Sign in to access AI analysis, options, auto-trading, US stocks, risk and portfolio intelligence.</p>
             </div>
 
             {loginError && (
@@ -181,7 +240,7 @@ function Login() {
             </form>
 
             <div className="mt-8 text-center text-sm text-muted-foreground">
-              <p>Secured by FastTradeApp Authentication</p>
+              <p>Secured by FastTradeApp Authentication · Paper/live execution modes supported</p>
             </div>
           </div>
         </div>

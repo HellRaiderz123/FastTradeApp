@@ -3,6 +3,31 @@ from typing import Dict, Any
 import json as _json
 
 
+class PartialExecutionError(RuntimeError):
+    """A live multi-leg entry placed some legs but failed before completing."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        placed: list,
+        placed_indexes: list,
+        failed_order: dict,
+        failed_error: str,
+        orders: list,
+        reconciled: bool,
+        reconciliation: dict,
+    ):
+        super().__init__(message)
+        self.placed = placed
+        self.placed_indexes = placed_indexes
+        self.failed_order = failed_order
+        self.failed_error = failed_error
+        self.orders = orders
+        self.reconciled = reconciled
+        self.reconciliation = reconciliation
+
+
 def get_ticket(intent) -> dict:
     """Safely get intent.ticket as a dict, handling string migration artifact."""
     ticket = getattr(intent, "ticket", None) or {}

@@ -7,7 +7,7 @@ from app.core.market.ltp import get_ltp
 from app.core.utils.time import now_ist
 from app.core.broker.zerodha_symbols import build_zerodha_option_symbol
 from app.services.zerodha_ticker import subscribe_symbols as subscribe_to_ticker
-from app.core.execution.base import get_ticket
+from app.core.execution.base import get_ticket, PartialExecutionError
 from app.core.execution.protection import (
     get_protection_ratios,
     get_protection_state,
@@ -61,6 +61,27 @@ class ZerodhaExecutionAdapter:
             return value * ticket_qty
         return value
 
+    @staticmethod
+    def _effective_leg_qty(leg: Dict[str, Any], ticket_qty: int) -> int:
+        """Resolve base leg quantity and apply lots_multiplier exactly once."""
+        multiplier = max(1, int(leg.get("lots_multiplier", 1) or 1))
+        raw = leg.get("qty", leg.get("quantity"))
+        if raw is None:
+            return max(1, int(ticket_qty)) * multiplier
+        try:
+            value = int(raw)
+        except Exception:
+            value = max(1, int(ticket_qty))
+        if value <= 0:
+            value = max(1, int(ticket_qty))
+        if value < ticket_qty and ticket_qty > 1:
+            base = value * ticket_qty
+        else:
+            base = value
+        if multiplier > 1 and value == ticket_qty * multiplier:
+            return value
+        return max(1, int(base)) * multiplier
+
     # ============================
     # EXECUTION (DRY-RUN ONLY)
     # ============================
@@ -86,18 +107,50 @@ class ZerodhaExecutionAdapter:
         if not self.dry_run:
             product = os.getenv("ZERODHA_PRODUCT", "NRML")
             placed = []
-            for o in orders:
-                order_id = self.kite.place_order(
-                    variety=getattr(self.kite, "VARIETY_REGULAR", "regular"),
-                    exchange=o["exchange"],
-                    tradingsymbol=o["tradingsymbol"],
-                    transaction_type=o["transaction_type"],
-                    quantity=int(o["quantity"]),
-                    order_type=getattr(self.kite, "ORDER_TYPE_MARKET", "MARKET"),
-                    product=getattr(self.kite, "PRODUCT_NRML", product) if product == "NRML" else product,
-                    validity=getattr(self.kite, "VALIDITY_DAY", "DAY"),
-                )
-                placed.append({"order_id": order_id, "order": o})
+            for index, o in enumerate(orders):
+                try:
+                    order_id = self.kite.place_order(
+                        variety=getattr(self.kite, "VARIETY_REGULAR", "regular"),
+                        exchange=o["exchange"],
+                        tradingsymbol=o["tradingsymbol"],
+                        transaction_type=o["transaction_type"],
+                        quantity=int(o["quantity"]),
+                        order_type=getattr(self.kite, "ORDER_TYPE_MARKET", "MARKET"),
+                        product=getattr(self.kite, "PRODUCT_NRML", product) if product == "NRML" else product,
+                        validity=getattr(self.kite, "VALIDITY_DAY", "DAY"),
+                    )
+                    placed.append({"order_id": order_id, "order": o, "index": index})
+                except Exception as exc:
+                    if not placed:
+                        raise
+                    reconciliation = {"attempted": bool(placed), "reversed": [], "failed": []}
+                    for p in placed:
+                        reverse = dict(p["order"])
+                        reverse["transaction_type"] = "BUY" if reverse["transaction_type"] == "SELL" else "SELL"
+                        try:
+                            reverse_id = self.kite.place_order(
+                                variety=getattr(self.kite, "VARIETY_REGULAR", "regular"),
+                                exchange=reverse["exchange"],
+                                tradingsymbol=reverse["tradingsymbol"],
+                                transaction_type=reverse["transaction_type"],
+                                quantity=int(reverse["quantity"]),
+                                order_type=getattr(self.kite, "ORDER_TYPE_MARKET", "MARKET"),
+                                product=getattr(self.kite, "PRODUCT_NRML", product) if product == "NRML" else product,
+                                validity=getattr(self.kite, "VALIDITY_DAY", "DAY"),
+                            )
+                            reconciliation["reversed"].append({"order_id": reverse_id, "order": reverse})
+                        except Exception as reverse_exc:
+                            reconciliation["failed"].append({"order": reverse, "error": str(reverse_exc)})
+                    raise PartialExecutionError(
+                        f"Partial live spread: {len(placed)} of {len(orders)} legs placed",
+                        placed=placed,
+                        placed_indexes=[int(p["index"]) for p in placed],
+                        failed_order=o,
+                        failed_error=str(exc),
+                        orders=orders,
+                        reconciled=bool(placed) and not reconciliation["failed"],
+                        reconciliation=reconciliation,
+                    ) from exc
 
             protection = self.sync_protection(intent)
             return {
@@ -277,7 +330,7 @@ class ZerodhaExecutionAdapter:
             if entry_price <= 0:
                 continue
 
-            leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+            leg_qty = self._effective_leg_qty(leg, ticket_qty)
             leg_side = str(leg.get("side") or "").upper()
             exit_side = getattr(self.kite, "TRANSACTION_TYPE_BUY", "BUY") if leg_side == "SELL" else getattr(self.kite, "TRANSACTION_TYPE_SELL", "SELL")
 
@@ -349,14 +402,20 @@ class ZerodhaExecutionAdapter:
 
         orders = []
 
-        for leg in ticket["legs"]:
+        partial_indexes = None
+        execution_result = getattr(intent, "execution_result", {}) or {}
+        if isinstance(execution_result, dict) and execution_result.get("partial"):
+            partial_indexes = set(execution_result.get("placed_indexes", []))
+        for leg_index, leg in enumerate(ticket["legs"]):
+            if partial_indexes is not None and leg_index not in partial_indexes:
+                continue
             tradingsymbol = build_zerodha_option_symbol(
                 underlying=intent.underlying,
                 expiry=expiry_date,
                 strike=leg["strike"],
                 option_type=leg["type"],
             )
-            leg_qty = self._resolve_leg_qty(leg, qty)
+            leg_qty = self._effective_leg_qty(leg, qty)
 
             orders.append({
                 "tradingsymbol": tradingsymbol,
@@ -381,14 +440,20 @@ class ZerodhaExecutionAdapter:
 
         exit_orders = []
 
-        for leg in ticket["legs"]:
+        partial_indexes = None
+        execution_result = getattr(intent, "execution_result", {}) or {}
+        if isinstance(execution_result, dict) and execution_result.get("partial"):
+            partial_indexes = set(execution_result.get("placed_indexes", []))
+        for leg_index, leg in enumerate(ticket["legs"]):
+            if partial_indexes is not None and leg_index not in partial_indexes:
+                continue
             tradingsymbol = build_zerodha_option_symbol(
                 underlying=intent.underlying,
                 expiry=expiry_date,
                 strike=leg["strike"],
                 option_type=leg["type"],
             )
-            leg_qty = self._resolve_leg_qty(leg, qty)
+            leg_qty = self._effective_leg_qty(leg, qty)
 
             exit_orders.append({
                 "tradingsymbol": tradingsymbol,
@@ -423,12 +488,22 @@ class ZerodhaExecutionAdapter:
         ticket_qty = int(ticket.get("lot_size", 1)) * int(ticket.get("lots", 1))
 
         # Check if we have leg prices
-        has_leg_prices = all(leg.get("price") is not None for leg in ticket["legs"])
+        partial_indexes = None
+        execution_result = getattr(intent, "execution_result", {}) or {}
+        if isinstance(execution_result, dict) and execution_result.get("partial"):
+            partial_indexes = set(execution_result.get("placed_indexes", []))
+        has_leg_prices = all(
+            leg.get("price") is not None
+            for leg_index, leg in enumerate(ticket["legs"])
+            if partial_indexes is None or leg_index in partial_indexes
+        )
         
         if has_leg_prices:
             # Use per-leg calculation with actual leg quantities
             pnl = 0.0
-            for leg in ticket["legs"]:
+            for leg_index, leg in enumerate(ticket["legs"]):
+                if partial_indexes is not None and leg_index not in partial_indexes:
+                    continue
                 sym = leg.get("symbol")
                 if not sym:
                     continue
@@ -437,7 +512,7 @@ class ZerodhaExecutionAdapter:
                 if entry is None:
                     continue
                 entry_f = float(entry)
-                leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+                leg_qty = self._effective_leg_qty(leg, ticket_qty)
 
                 if leg["side"] == "SELL":
                     pnl += (entry_f - ltp) * leg_qty
@@ -449,12 +524,14 @@ class ZerodhaExecutionAdapter:
             
             # Calculate current cost to close
             cost_to_close = 0.0
-            for leg in ticket["legs"]:
+            for leg_index, leg in enumerate(ticket["legs"]):
+                if partial_indexes is not None and leg_index not in partial_indexes:
+                    continue
                 sym = leg.get("symbol")
                 if not sym:
                     continue
                 ltp = float(ltp_map.get(sym) or 0.0)
-                leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+                leg_qty = self._effective_leg_qty(leg, ticket_qty)
                 
                 if leg["side"] == "SELL":
                     cost_to_close += ltp * leg_qty
@@ -520,7 +597,7 @@ class ZerodhaExecutionAdapter:
             if not sym:
                 continue
             px = float(ltp.get(sym) or 0.0)
-            leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+            leg_qty = self._effective_leg_qty(leg, ticket_qty)
             if leg.get("side") == "SELL":
                 exit_cost_total += px * leg_qty
             else:
@@ -561,7 +638,13 @@ class ZerodhaExecutionAdapter:
             expiry_date = _parse_expiry(intent.expiry)
             symbols: List[str] = []
             legs: List[Dict[str, Any]] = list(ticket.get("legs", []))
-            for leg in legs:
+            partial_indexes = None
+            execution_result = getattr(intent, "execution_result", {}) or {}
+            if isinstance(execution_result, dict) and execution_result.get("partial"):
+                partial_indexes = set(execution_result.get("placed_indexes", []))
+            for leg_index, leg in enumerate(legs):
+                if partial_indexes is not None and leg_index not in partial_indexes:
+                    continue
                 sym = leg.get("symbol")
                 if not sym:
                     try:
@@ -583,7 +666,9 @@ class ZerodhaExecutionAdapter:
             ltp_map = get_ltp(symbols)
 
             # Entry prices may be stored in leg["price"]; if not, default 0
-            for leg in legs:
+            for leg_index, leg in enumerate(legs):
+                if partial_indexes is not None and leg_index not in partial_indexes:
+                    continue
                 sym = leg.get("symbol")
                 if not sym:
                     continue
@@ -597,7 +682,7 @@ class ZerodhaExecutionAdapter:
                 if entry is not None and entry > 0:
                     per_unit = (entry - ltp) if side == "SELL" else (ltp - entry)
                     pnl_unit = round(per_unit, 2)
-                    pnl_total = round(per_unit * qty, 2)
+                    pnl_total = round(per_unit * self._effective_leg_qty(leg, qty), 2)
 
                 metrics.append({
                     "symbol": sym,
@@ -606,7 +691,7 @@ class ZerodhaExecutionAdapter:
                     "ltp": ltp,
                     "pnl_unit": pnl_unit,
                     "pnl_total": pnl_total,
-                    "quantity": qty,
+                    "quantity": self._effective_leg_qty(leg, qty),
                 })
 
             return metrics

@@ -207,6 +207,7 @@ def run_option_spread(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
             "NIFTY": 65,
             "BANKNIFTY": 30,
             "FINNIFTY": 60,
+            "MIDCPNIFTY": 120,
         }
         lot_size = lot_size_map.get(underlying, 50)
         import logging

@@ -156,7 +156,14 @@ def get_pcr_fast(underlying: str, spot: float = 0.0) -> Dict:
 
 
 def pick_atm_strike(underlying: str, spot: float) -> int:
-    step = 50 if underlying == "NIFTY" else 100
+    step = {
+        "NIFTY": 50,
+        "FINNIFTY": 50,
+        "BANKNIFTY": 100,
+        "MIDCPNIFTY": 25,
+        "SENSEX": 100,
+        "BANKEX": 100,
+    }.get(underlying.upper(), 50)
     return int(round(spot / step) * step)
 
 

@@ -63,7 +63,8 @@ def test_weekly_expiry_gate_blocks_late_expiry_day_option_buy():
     updated = _apply_weekly_option_entry_filter(
         sig,
         "NIFTY",
-        asof_dt=datetime(2026, 4, 14, 13, 5),
+        asof_dt=datetime(2026, 4, 16, 13, 5),
+        spot=19820,
     )
 
     assert updated["recommendation"] == "NO_TRADE"

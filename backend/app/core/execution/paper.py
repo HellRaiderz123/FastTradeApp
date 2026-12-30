@@ -30,6 +30,27 @@ class PaperExecutionAdapter(ExecutionAdapter):
             return value * ticket_qty
         return value
 
+    @staticmethod
+    def _effective_leg_qty(leg: Dict[str, Any], ticket_qty: int) -> int:
+        """Resolve base leg quantity and apply lots_multiplier exactly once."""
+        multiplier = max(1, int(leg.get("lots_multiplier", 1) or 1))
+        raw = leg.get("qty", leg.get("quantity"))
+        if raw is None:
+            return max(1, int(ticket_qty)) * multiplier
+        try:
+            value = int(raw)
+        except Exception:
+            value = max(1, int(ticket_qty))
+        if value <= 0:
+            value = max(1, int(ticket_qty))
+        if value < ticket_qty and ticket_qty > 1:
+            base = value * ticket_qty
+        else:
+            base = value
+        if multiplier > 1 and value == ticket_qty * multiplier:
+            return value
+        return max(1, int(base)) * multiplier
+
     def estimate_margin_required(self, intent, entry_credit_total: float | None = None) -> float:
         """
         Fetch real margin from the active broker's margin API.
@@ -229,7 +250,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
                     raise ValueError(f"LTP not found for symbol: {symbol}")
 
             leg["price"] = price            # ✅ THIS LINE FIXES EVERYTHING
-            leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+            leg_qty = self._effective_leg_qty(leg, ticket_qty)
             leg["qty"] = leg_qty
 
             if leg["side"] == "SELL":
@@ -280,7 +301,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
                 leg["price"] = round(current, 2)
                 entry = current
             m = int(leg.get("lots_multiplier", 1) or 1)
-            leg_qty = self._resolve_leg_qty(leg, ticket_qty) * m if leg.get("qty") is None else self._resolve_leg_qty(leg, ticket_qty)
+            leg_qty = self._effective_leg_qty(leg, ticket_qty)
             side = (leg.get("side") or leg.get("action") or "").upper()
             sign = 1.0 if side == "SELL" else -1.0
             leg_pnl = (float(entry) - float(current)) * sign * leg_qty
@@ -329,7 +350,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
                     price = float(leg.get("price") or leg.get("premium") or 0.0)
                 else:
                     raise ValueError(f"LTP not found for symbol: {symbol}")
-            leg_qty = self._resolve_leg_qty(leg, ticket_qty)
+            leg_qty = self._effective_leg_qty(leg, ticket_qty)
             side = (leg.get("side") or leg.get("action") or "").upper()
             if side == "SELL":
                 exit_cost += price * leg_qty

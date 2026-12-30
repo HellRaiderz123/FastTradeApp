@@ -40,6 +40,9 @@ def _sample_intent():
 
 def test_paper_execution_includes_margin_required(monkeypatch):
     import app.core.execution.paper as paper_mod
+    import app.core.broker.registry as registry_mod
+    import app.core.broker.zerodha.client as zerodha_client_mod
+    import app.core.execution.zerodha as zerodha_mod
 
     monkeypatch.setattr(
         paper_mod,
@@ -53,6 +56,9 @@ def test_paper_execution_includes_margin_required(monkeypatch):
     )
     monkeypatch.setattr(paper_mod, "get_kite_client", lambda: object(), raising=False)
     monkeypatch.setattr(paper_mod, "ZerodhaExecutionAdapter", _FakeZerodhaAdapter, raising=False)
+    monkeypatch.setattr(registry_mod, "get_active_broker", lambda: "ZERODHA")
+    monkeypatch.setattr(zerodha_client_mod, "get_kite_client", lambda: object())
+    monkeypatch.setattr(zerodha_mod, "ZerodhaExecutionAdapter", _FakeZerodhaAdapter)
 
     result = PaperExecutionAdapter().execute(_sample_intent())
 
@@ -76,6 +82,7 @@ def test_execution_intent_schema_exposes_margin_required():
             unrealized_pnl=250.0,
             tp=None,
             sl=None,
+            trailing_sl_pct=None,
             exit_reason=None,
             entry_credit=-7666.75,
             margin_required=68450.0,
